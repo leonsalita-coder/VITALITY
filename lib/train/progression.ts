@@ -16,19 +16,19 @@
  * anywhere in this system and none is introduced here.
  */
 
-export type ProgressionBasis = 'clean' | 'miss' | 'deload' | 'layoff' | 'new' | 'amrap'
+export type ProgressionBasis = 'clean' | 'miss' | 'deload' | 'layoff' | 'new' | 'amrap' | 'unknown'
 
 /** How weight can physically be added to this movement. */
 export type LoadingStyle = 'barbell' | 'dumbbell' | 'stack' | 'free'
 
 import {
-  DEFAULT_SET_KIND, entryKind, rangeSets, setWeight, topWorkingMetres, topWorkingReps,
-  topWorkingSeconds, topWorkingWeight, workingRpe, workingSets,
-  type HistoryEntry, type HistorySet, type SetKind,
+  DEFAULT_SET_KIND, entryKind, normalizeHistoryUnit, rangeSets, setWeight, topWorkingMetres,
+  topWorkingReps, topWorkingSeconds, topWorkingWeight, workingRpe, workingSets,
+  type HistoryEntry, type HistorySet, type SetKind, type WeightUnit,
 } from './sets'
 import { deloadPlan, DELOAD_HOLD_SESSIONS as DELOAD_HOLD, type DeloadRecord } from './deload'
 import { countsForProgression } from './session'
-import { snapToLoadable, type PlateConfig } from './plates'
+import { snapToLoadable, DEFAULT_BAR_LB, type PlateConfig } from './plates'
 import type { TrainingAge } from './onboarding'
 import { amrapSignal } from './amrap'
 
@@ -49,8 +49,17 @@ export interface ProgressionExercise {
   repRange?: [number, number]
   /** Target sets — used only to phrase the reason. */
   sets?: number
-  /** Smallest jump this equipment can actually make, in pounds. */
-  incrementLb?: number
+  /**
+   * Smallest jump this equipment can actually make, in `unit`.
+   *
+   * Resolved by the caller to match `unit` before this is set — a 2.5 on
+   * a kg exercise means 2.5 kg, never a converted lb number. Renamed from
+   * `incrementLb`: that name baked in one unit and the field was already
+   * being handed kg numbers, silently, which is how this whole defect
+   * shipped. The rename is deliberate friction — every caller had to be
+   * found and looked at, not just relinked.
+   */
+  increment?: number
   /** Defaults to 'free', which keeps the legacy weight-scaled step. */
   loading?: LoadingStyle
   /** How this movement is measured. Absent means reps_weight. */
@@ -68,6 +77,14 @@ export interface ProgressionExercise {
    * the misses were toward being too LIGHT.
    */
   damping?: { maxMultiplier: number; reason: string } | null
+  /**
+   * The athlete's own display unit. Absent means 'lb', which is also what
+   * every number here already is — this changes only the word a sentence
+   * uses to name it, never the number: there is no conversion anywhere in
+   * this system, and a kg athlete's own numbers (a 20 kg bar, a kg plate
+   * rack) are already native, not converted, by the time they reach here.
+   */
+  unit?: WeightUnit
   /** Seconds added to a time movement after a clean session. */
   incrementSeconds?: number
   /** Metres added to a distance movement after a clean session. */
@@ -92,6 +109,14 @@ interface LoadSuggestion {
   reps: number
   reason: string
   basis: ProgressionBasis
+  /**
+   * True when there is no real evidence behind this number — a convention
+   * (the empty bar) or an explicit "we don't know yet", never a measurement
+   * of THIS athlete. False is the default for every other basis: a carried-
+   * over weight, a clean step, a hold, a deload — all drawn from something
+   * this athlete actually did.
+   */
+  estimated: boolean
 }
 
 /**
@@ -110,6 +135,8 @@ export interface Suggestion {
   /** Rendered verbatim by the tile. */
   reason: string
   basis: ProgressionBasis
+  /** See LoadSuggestion — same meaning, carried through for every kind. */
+  estimated: boolean
 }
 
 /** Default steps for the kinds that are not measured in pounds. */
@@ -126,14 +153,28 @@ const DEFAULT_METRES_STEP = 10
 export const LAYOFF_DAYS = 14
 
 /**
- * What each loading style can actually make. Zero means "no fixed grid" —
- * fall back to a weight-scaled step, which is what a lift with no equipment
- * recorded has always used.
+ * What each loading style can actually make, per unit. Zero means "no
+ * fixed grid" — fall back to a weight-scaled step, which is what a lift
+ * with no equipment recorded has always used.
+ *
+ * The kg table is AUTHORED, not computed from the lb one. A converted
+ * 5 lb dumbbell jump is 2.27 kg, which rounds to 2.5 — the same number
+ * the barbell gets — and that is wrong: real metric dumbbell racks go in
+ * 2s, not 2.5s. The fact that lives here is which plates and which racks
+ * actually exist in a region, and that fact does not come from
+ * arithmetic on the other region's numbers.
  */
-const DEFAULT_INCREMENT: Record<LoadingStyle, number> = {
+const DEFAULT_INCREMENT_LB: Record<LoadingStyle, number> = {
   barbell: 5, // 2.5 lb plate pairs
   dumbbell: 5, // racks jump in 5s, and only in pairs
   stack: 10, // typical selectorized machine
+  free: 0,
+}
+
+const DEFAULT_INCREMENT_KG: Record<LoadingStyle, number> = {
+  barbell: 2.5, // a pair of 1.25s — the metric standard jump
+  dumbbell: 2, // metric racks go in 2s, not a converted 2.5
+  stack: 5,
   free: 0,
 }
 
@@ -156,11 +197,21 @@ const GRIND_RPE = 9
  * which of those it is.
  */
 function stepFor(weight: number, exercise: ProgressionExercise): number {
-  if (typeof exercise.incrementLb === 'number' && exercise.incrementLb > 0) {
-    return exercise.incrementLb
+  if (typeof exercise.increment === 'number' && exercise.increment > 0) {
+    return exercise.increment
   }
-  const preset = DEFAULT_INCREMENT[exercise.loading || 'free']
+  const unit = exercise.unit || 'lb'
+  const table = unit === 'kg' ? DEFAULT_INCREMENT_KG : DEFAULT_INCREMENT_LB
+  const preset = table[exercise.loading || 'free']
   if (preset > 0) return preset
+  /* The landmarks are "bar plus plates" facts, not arithmetic on each
+     other: 135 lb and 45 lb (an empty bar) on one side, 60 kg and 20 kg
+     (the metric standard bar) on the other — not 61.2 and 20.4. */
+  if (unit === 'kg') {
+    if (weight >= 60) return 2.5
+    if (weight >= 20) return 1
+    return 0.5
+  }
   if (weight >= 135) return 5
   if (weight >= 45) return 2.5
   return 1
@@ -213,9 +264,9 @@ function layoffFactor(days: number): number {
   return 0.95
 }
 
-/** A weight as it appears in a sentence: "135 lb", or "bodyweight" at zero. */
-function describeWeight(weight: number): string {
-  return weight > 0 ? `${tidy(weight)} lb` : 'bodyweight'
+/** A weight as it appears in a sentence: "135 lb"/"60 kg", or "bodyweight" at zero. */
+function describeWeight(weight: number, unit: WeightUnit = 'lb'): string {
+  return weight > 0 ? `${tidy(weight)} ${unit}` : 'bodyweight'
 }
 
 function realSessions(history: HistoryEntry[]): HistoryEntry[] {
@@ -303,6 +354,11 @@ function suggestLoad(
   const last = sessions.length ? sessions[sessions.length - 1] : null
   const [minReps, maxReps] = rangeFor(exercise)
   const hasRange = maxReps > minReps
+  /* The one place this function learns the athlete's unit. Every sentence
+     below reads it from here rather than hardcoding 'lb' — there is still
+     no conversion: the numbers are already in whatever unit the caller's
+     own data is in, this only names it correctly. */
+  const unit = exercise.unit || 'lb'
 
   /**
    * A live deload outranks everything, including a clean session. That is
@@ -317,7 +373,8 @@ function suggestLoad(
         weight,
         reps: minReps,
         basis: 'deload',
-        reason: `back to ${describeWeight(weight)} — easing out of the deload`,
+        estimated: false,
+        reason: `back to ${describeWeight(weight, unit)} — easing out of the deload`,
       }
     }
     if (exercise.deload.kind === 'volume') {
@@ -326,26 +383,65 @@ function suggestLoad(
         weight,
         reps: minReps,
         basis: 'deload',
-        reason: `holding at ${describeWeight(weight)} — ${cut}% fewer sets while recovery catches up`,
+        estimated: false,
+        reason: `holding at ${describeWeight(weight, unit)} — ${cut}% fewer sets while recovery catches up`,
       }
     }
     return {
       weight,
       reps: minReps,
       basis: 'deload',
+      estimated: false,
       /* `sessions` absent means the record does not say how far in it
          is, and a record that does not say is at the start. */
-      reason: `holding at ${describeWeight(weight)} — deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD}`,
+      reason: `holding at ${describeWeight(weight, unit)} — deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD}`,
     }
   }
 
   if (!last) {
-    const weight = tidy(exercise.lastKg != null ? exercise.lastKg : exercise.kg || 0)
+    /* Real evidence already exists — a carried-over weight, or a weight
+       already prescribed on this exercise (tuned by hand, seeded from an
+       import, or set by the classifier) — and this is not a guess. */
+    if (exercise.lastKg != null || (exercise.kg ?? 0) > 0) {
+      const weight = tidy(exercise.lastKg != null ? exercise.lastKg : exercise.kg || 0)
+      return {
+        weight,
+        reps: minReps,
+        basis: 'new',
+        estimated: false,
+        reason: `starting at ${describeWeight(weight, unit)} — first time logging this`,
+      }
+    }
+    /**
+     * Genuinely nothing: no carried-over weight, no prescribed weight
+     * either. Zero is overloaded in this engine — describeWeight(0, unit) means
+     * "bodyweight", which is a true, correct answer for a bodyweight
+     * movement and an incoherent one for anything loaded. The equipment
+     * this movement is loaded with decides which honest first instruction
+     * applies; neither one is a measurement of this athlete, so both are
+     * marked estimated.
+     */
+    if (exercise.loading === 'barbell') {
+      const bar = exercise.plates?.barLb ?? DEFAULT_BAR_LB
+      return {
+        weight: bar,
+        reps: minReps,
+        basis: 'new',
+        estimated: true,
+        reason: `starting at the empty bar (${describeWeight(bar, unit)}) — a standard first weight, not yet tuned to you`,
+      }
+    }
+    /* Dumbbell, stack, or an unmapped/free equipment that still needs a
+       real weight (kettlebell_swing is the one catalog case: 'free'
+       loading, no bodyweightFactor, still reps_weight kind). There is no
+       universal honest default across a leg-press stack and a pair of
+       dumbbells — asking beats guessing. */
     return {
-      weight,
+      weight: 0,
       reps: minReps,
-      basis: 'new',
-      reason: `starting at ${describeWeight(weight)} — first time logging this`,
+      basis: 'unknown',
+      estimated: true,
+      reason: 'no starting weight on record yet — tell us what you lift here',
     }
   }
 
@@ -388,7 +484,8 @@ function suggestLoad(
           weight: held,
           reps: minReps,
           basis: 'miss',
-          reason: `holding at ${describeWeight(held)} — missed the last set`,
+          estimated: false,
+          reason: `holding at ${describeWeight(held, unit)} — missed the last set`,
         }
       }
       const weight = ramp[step]
@@ -397,7 +494,8 @@ function suggestLoad(
           weight,
           reps: minReps,
           basis: 'layoff',
-          reason: `back to ${describeWeight(weight)} — first session after ${layoff.days} days off`,
+          estimated: false,
+          reason: `back to ${describeWeight(weight, unit)} — first session after ${layoff.days} days off`,
         }
       }
       if (weight === ramp[step - 1]) {
@@ -405,7 +503,8 @@ function suggestLoad(
           weight,
           reps: minReps,
           basis: 'layoff',
-          reason: `holding at ${describeWeight(weight)} — second session back`,
+          estimated: false,
+          reason: `holding at ${describeWeight(weight, unit)} — second session back`,
         }
       }
       const delta = tidy(weight - ramp[step - 1])
@@ -413,7 +512,8 @@ function suggestLoad(
         weight,
         reps: minReps,
         basis: 'layoff',
-        reason: `+${delta} lb — easing back to your ${describeWeight(layoff.priorWeight)} working weight`,
+        estimated: false,
+        reason: `+${delta} ${unit} — easing back to your ${describeWeight(layoff.priorWeight, unit)} working weight`,
       }
     }
   }
@@ -423,7 +523,8 @@ function suggestLoad(
       weight: held,
       reps: minReps,
       basis: 'miss',
-      reason: `holding at ${describeWeight(held)} — nothing logged last time`,
+      estimated: false,
+      reason: `holding at ${describeWeight(held, unit)} — nothing logged last time`,
     }
   }
 
@@ -437,7 +538,8 @@ function suggestLoad(
       weight: held,
       reps: minReps,
       basis: 'miss',
-      reason: `holding at ${describeWeight(held)} — last session was left unfinished`,
+      estimated: false,
+      reason: `holding at ${describeWeight(held, unit)} — last session was left unfinished`,
     }
   }
 
@@ -446,7 +548,8 @@ function suggestLoad(
       weight: held,
       reps: minReps,
       basis: 'miss',
-      reason: `holding at ${describeWeight(held)} — missed the last set`,
+      estimated: false,
+      reason: `holding at ${describeWeight(held, unit)} — missed the last set`,
     }
   }
 
@@ -458,7 +561,8 @@ function suggestLoad(
       weight: held,
       reps: minReps,
       basis: 'miss',
-      reason: `holding at ${describeWeight(held)} — short of ${minReps} reps last time`,
+      estimated: false,
+      reason: `holding at ${describeWeight(held, unit)} — short of ${minReps} reps last time`,
     }
   }
 
@@ -476,7 +580,8 @@ function suggestLoad(
       weight: held,
       reps: minReps,
       basis: 'amrap',
-      reason: `holding at ${describeWeight(held)} — ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`,
+      estimated: false,
+      reason: `holding at ${describeWeight(held, unit)} — ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`,
     }
   }
 
@@ -486,6 +591,7 @@ function suggestLoad(
       weight: held,
       reps: lowest + 1,
       basis: 'clean',
+      estimated: false,
       reason: `same weight, chase ${lowest + 1} reps — hit ${shape} last time`,
     }
   }
@@ -496,6 +602,7 @@ function suggestLoad(
       weight: 0,
       reps: minReps,
       basis: 'clean',
+      estimated: false,
       reason: `bodyweight — clean ${shape} last time`,
     }
   }
@@ -508,7 +615,8 @@ function suggestLoad(
       weight: held,
       reps: minReps,
       basis: 'clean',
-      reason: `holding at ${describeWeight(held)} — clean ${shape} but grinding at RPE ${tidy(rpe)}`,
+      estimated: false,
+      reason: `holding at ${describeWeight(held, unit)} — clean ${shape} but grinding at RPE ${tidy(rpe)}`,
     }
   }
 
@@ -531,9 +639,10 @@ function suggestLoad(
       weight: eased,
       reps: minReps,
       basis: 'clean',
+      estimated: false,
       reason: eased === 0
-        ? `unassisted — clean ${shape} with only ${held} lb of help last time`
-        : `−${removed} lb assistance — clean ${shape} last time`,
+        ? `unassisted — clean ${shape} with only ${held} ${unit} of help last time`
+        : `−${removed} ${unit} assistance — clean ${shape} last time`,
     }
   }
   const next = snapWeight(held + step * multiplier, exercise, held)
@@ -544,18 +653,20 @@ function suggestLoad(
       weight: next,
       reps: minReps,
       basis: 'clean',
+      estimated: false,
       reason: amrap && amrap.verdict === 'under_loaded'
-        ? `+${delta} lb — ${amrap.reps} reps to failure on a ${amrap.target}-rep target, that was too light`
-        : `+${delta} lb — ${shape} at RPE ${tidy(rpe as number)}, room to move`,
+        ? `+${delta} ${unit} — ${amrap.reps} reps to failure on a ${amrap.target}-rep target, that was too light`
+        : `+${delta} ${unit} — ${shape} at RPE ${tidy(rpe as number)}, room to move`,
     }
   }
   return {
     weight: next,
     reps: minReps,
     basis: 'clean',
+    estimated: false,
     reason: hasRange
-      ? `+${delta} lb, back to ${minReps} reps — hit ${shape} last time`
-      : `+${delta} lb — clean ${shape} last time`,
+      ? `+${delta} ${unit}, back to ${minReps} reps — hit ${shape} last time`
+      : `+${delta} ${unit} — clean ${shape} last time`,
   }
 }
 
@@ -571,27 +682,46 @@ function suggestNonLoad(
   exercise: ProgressionExercise,
 ): Suggestion {
   const real = sessions.filter((entry) => workingSets(entry).length > 0)
-  const read =
-    kind === 'reps_only' ? topWorkingReps : kind === 'time' ? topWorkingSeconds : topWorkingMetres
-  const unit = kind === 'reps_only' ? ' reps' : kind === 'time' ? 's' : 'm'
+  /* bodyweight and weighted_bodyweight are rep-counted, same as reps_only
+     — only time and distance/time_distance actually measure anything else.
+     Falling through to the metres reading here was the bug: a push-up's
+     first suggestion read "starting at 10m". */
+  const repCounted = kind === 'reps_only' || kind === 'bodyweight' || kind === 'weighted_bodyweight'
+  const read = repCounted ? topWorkingReps : kind === 'time' ? topWorkingSeconds : topWorkingMetres
+  const unit = repCounted ? ' reps' : kind === 'time' ? 's' : 'm'
   const step =
-    kind === 'reps_only'
+    repCounted
       ? 1
       : kind === 'time'
         ? exercise.incrementSeconds || DEFAULT_SECONDS_STEP
         : exercise.incrementMetres || DEFAULT_METRES_STEP
 
-  const put = (value: number, basis: ProgressionBasis, reason: string): Suggestion => ({
+  const put = (value: number, basis: ProgressionBasis, reason: string, estimated = false): Suggestion => ({
     kind,
     weight: null,
-    reps: kind === 'reps_only' ? value : null,
+    reps: repCounted ? value : null,
     seconds: kind === 'time' || kind === 'time_distance' ? value : null,
     metres: kind === 'distance' || kind === 'time_distance' ? value : null,
     basis,
+    estimated,
     reason,
   })
 
   if (!real.length) {
+    /* Rep-counted kinds have the same overloaded-zero problem a loaded
+       lift does: a stranger's first rep count is exactly as unknown as
+       their first working weight, so this is not a measurement either —
+       ask, same as the no-equipment-default case in suggestLoad, rather
+       than invent a number and call it a suggestion. Time and distance
+       kinds (a plank, a sprint) keep their existing step-sized default —
+       out of scope here; nothing named this a problem for them. */
+    if (repCounted) {
+      return put(
+        0, 'unknown',
+        "no reps on record yet — do as many clean reps as you can, and we'll tune from there",
+        true,
+      )
+    }
     return put(step, 'new', `starting at ${step}${unit} — first time logging this`)
   }
   const last = real[real.length - 1]
@@ -624,7 +754,13 @@ export function suggestTarget(
   exercise: ProgressionExercise,
   now: number,
 ): Suggestion {
-  const all = realSessions(history)
+  /* The one normalization pass, at the top, before anything else reads a
+     weight. Everything from here down — kind filtering, suggestLoad,
+     suggestNonLoad, every step and snap calculation — reads rows that
+     already agree; none of it converts. A row with no unit at all is
+     'lb', the same migration readableEntries applies. */
+  const agreeing = normalizeHistoryUnit(history, exercise.unit || 'lb')
+  const all = realSessions(agreeing)
   /**
    * A declared kind wins over what history happens to contain, because
    * changing a lift's kind is a statement about what it is NOW.
@@ -649,6 +785,7 @@ export function suggestTarget(
     seconds: null,
     metres: null,
     basis: answer.basis,
+    estimated: answer.estimated,
     reason: answer.reason,
   }
 }

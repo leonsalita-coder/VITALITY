@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { suggestTarget, LAYOFF_DAYS } from '../../lib/train/progression'
 import type { HistoryEntry, ProgressionExercise } from '../../lib/train/progression'
+import { DEFAULT_BAR_LB } from '../../lib/train/plates'
 
 /**
  * Every weight here is POUNDS. The field is named `kg` because that is what
@@ -45,6 +46,119 @@ describe('basis: new', () => {
     const s = suggestTarget(history, ex({ kg: 95 }), at('2026-09-18'))
     expect(s.basis).toBe('new')
     expect(s.weight).toBe(95)
+  })
+})
+
+/**
+ * COLD START — genuinely nothing: no history, no carried-over weight, no
+ * prescribed weight either (kg: 0, lastKg: null). Zero is overloaded in this
+ * engine — it means "bodyweight" for describeWeight's purposes and "no
+ * evidence" here, and those are different answers. Each bucket below is
+ * named by what the equipment (or kind) actually allows as a first
+ * instruction, and each proves the suggestion can climb once real evidence
+ * exists — a first instruction that can never improve is the bug this
+ * closes.
+ */
+describe('cold start: genuinely nothing to go on', () => {
+  const blank = (over: Partial<ProgressionExercise> = {}): ProgressionExercise => ({
+    kg: 0, lastKg: null, reps: 8, sets: 3, ...over,
+  })
+
+  describe('barbell — the empty bar is a real, loadable number', () => {
+    it('suggests the bar, marked as a convention rather than a measurement', () => {
+      const s = suggestTarget([], blank({ loading: 'barbell' }), at('2026-09-18'))
+      expect(s.basis).toBe('new')
+      expect(s.weight).toBe(DEFAULT_BAR_LB)
+      expect(s.estimated).toBe(true)
+      expect(s.reason).toBe(
+        'starting at the empty bar (45 lb) — a standard first weight, not yet tuned to you',
+      )
+    })
+
+    it('reads the bar weight from the supplied plate config, not a hardcoded one', () => {
+      const s = suggestTarget(
+        [],
+        blank({ loading: 'barbell', plates: { barLb: 20, plates: [20, 15, 10, 5, 2.5, 1.25] } }),
+        at('2026-09-18'),
+      )
+      expect(s.weight).toBe(20)
+      expect(s.reason).toBe(
+        'starting at the empty bar (20 lb) — a standard first weight, not yet tuned to you',
+      )
+    })
+
+    it('climbs on the ordinary clean path once the empty bar is actually logged', () => {
+      const first = suggestTarget([], blank({ loading: 'barbell' }), at('2026-09-18'))
+      expect(first.weight).toBe(45)
+      const loggedSession = clean('2026-09-18', 45, 8, 3)
+      const second = suggestTarget([loggedSession], blank({ loading: 'barbell' }), at('2026-09-25'))
+      expect(second.basis).toBe('clean')
+      expect(second.weight).toBeGreaterThan(45)
+      expect(second.estimated).toBe(false)
+    })
+  })
+
+  describe('dumbbell / stack / cable — no universal default, ask rather than guess', () => {
+    it('does not invent a weight', () => {
+      const s = suggestTarget([], blank({ loading: 'dumbbell' }), at('2026-09-18'))
+      expect(s.basis).toBe('unknown')
+      expect(s.estimated).toBe(true)
+      expect(s.weight).toBe(0)
+      expect(s.reason).toBe("no starting weight on record yet — tell us what you lift here")
+    })
+
+    it('treats the kettlebell_swing shape (reps_weight kind, free loading, no bodyweightFactor) the same way', () => {
+      const s = suggestTarget([], blank({ loading: 'free' }), at('2026-09-18'))
+      expect(s.basis).toBe('unknown')
+      expect(s.weight).toBe(0)
+    })
+
+    it('climbs on the ordinary clean path once a real weight is actually logged', () => {
+      const loggedSession = clean('2026-09-18', 30, 8, 3)
+      const s = suggestTarget([loggedSession], blank({ loading: 'dumbbell' }), at('2026-09-25'))
+      expect(s.basis).toBe('clean')
+      expect(s.weight).toBeGreaterThan(30)
+      expect(s.estimated).toBe(false)
+    })
+  })
+
+  describe('bodyweight / weighted_bodyweight — reps are exactly as unknown as weight', () => {
+    it('does not invent a rep number, and does not say metres', () => {
+      const s = suggestTarget([], blank({ kind: 'bodyweight' as never }), at('2026-09-18'))
+      expect(s.basis).toBe('unknown')
+      expect(s.estimated).toBe(true)
+      expect(s.reps).toBe(0)
+      expect(s.reason).toBe(
+        "no reps on record yet — do as many clean reps as you can, and we'll tune from there",
+      )
+    })
+
+    it('reads reps, not metres, once a real session exists', () => {
+      const loggedSession: HistoryEntry = {
+        date: '2026-09-18', kg: 0,
+        sets: [{ r: 12, kind: 'bodyweight' as never }, { r: 10, kind: 'bodyweight' as never }, { r: 9, kind: 'bodyweight' as never }],
+      }
+      const s = suggestTarget([loggedSession], blank({ kind: 'bodyweight' as never }), at('2026-09-25'))
+      expect(s.reps).not.toBe(null)
+      expect(s.reason).not.toMatch(/\d+m\b/)
+      expect(s.reason).toContain('reps')
+    })
+
+    it('weighted_bodyweight gets the same honest cold start', () => {
+      const s = suggestTarget([], blank({ kind: 'weighted_bodyweight' as never }), at('2026-09-18'))
+      expect(s.basis).toBe('unknown')
+      expect(s.estimated).toBe(true)
+    })
+
+    it('climbs once a real rep count is logged', () => {
+      const loggedSession: HistoryEntry = {
+        date: '2026-09-18', kg: 0,
+        sets: [{ r: 8, kind: 'bodyweight' as never }, { r: 7, kind: 'bodyweight' as never }, { r: 6, kind: 'bodyweight' as never }],
+      }
+      const s = suggestTarget([loggedSession], blank({ kind: 'bodyweight' as never }), at('2026-09-25'))
+      expect(s.basis).not.toBe('unknown')
+      expect(s.estimated).toBe(false)
+    })
   })
 })
 
@@ -171,6 +285,80 @@ describe('basis: deload', () => {
   it('outranks a layoff — a live prescription beats an inference', () => {
     const s = suggestTarget([clean('2026-05-01', 185)], ex({ reps: 5, deload: deloading as never }), at('2026-09-18'))
     expect(s.basis).toBe('deload')
+  })
+})
+
+/**
+ * UNIT LABEL — describeWeight and the six standalone "lb" sentences all
+ * render the athlete's own unit, never a hardcoded one and never a
+ * converted number. `unit` is absent by default, which must behave
+ * exactly as it always has (every test above this block proves that by
+ * never setting it) — only an explicit 'kg' changes the label.
+ */
+describe('unit label follows exercise.unit, defaults to lb', () => {
+  const deloading = {
+    state: 'deloading', kind: 'intensity', priorWeight: 185,
+    since: '2026-09-16', sessions: 0, confidence: 'measured',
+  }
+  const reapproaching = {
+    state: 'reapproach', kind: 'intensity', priorWeight: 185,
+    since: '2026-09-16', sessions: 2, confidence: 'measured',
+  }
+
+  /** One scenario per hardcoded-"lb" call site found in the investigation. */
+  const scenarios: Array<[string, () => { reason: string }]> = [
+    ['new, real evidence (lastKg)', () =>
+      suggestTarget([], ex({ kg: 0, lastKg: 155, unit: 'kg' as never }), at('2026-09-18'))],
+    ['new, empty bar', () =>
+      suggestTarget([], ex({ kg: 0, lastKg: null, loading: 'barbell', unit: 'kg' as never }), at('2026-09-18'))],
+    ['deload, reapproach', () =>
+      suggestTarget([clean('2026-09-16', 165)], ex({ reps: 5, deload: reapproaching as never, unit: 'kg' as never }), at('2026-09-18'))],
+    ['deload, intensity cut', () =>
+      suggestTarget([clean('2026-09-16', 165)], ex({ reps: 5, deload: deloading as never, unit: 'kg' as never }), at('2026-09-18'))],
+    ['layoff, first session back', () =>
+      suggestTarget([clean('2026-08-31', 135)], ex({ reps: 8, unit: 'kg' as never }), at('2026-09-18'))],
+    ['layoff, easing back (delta sentence)', () =>
+      suggestTarget([clean('2026-08-31', 135), clean('2026-09-02', 100)], ex({ reps: 8, unit: 'kg' as never }), at('2026-09-05'))],
+    ['miss, nothing logged', () =>
+      suggestTarget([{ date: '2026-09-16', kg: 135, sets: [] }], ex({ reps: 8, unit: 'kg' as never }), at('2026-09-18'))],
+    ['miss, missed the last set', () =>
+      suggestTarget([{ date: '2026-09-16', kg: 135, sets: [{ r: 8 }, { r: 0, fail: true }] }], ex({ reps: 8, unit: 'kg' as never }), at('2026-09-18'))],
+    ['clean, same weight chase reps', () =>
+      suggestTarget([clean('2026-09-16', 135, 8, 3)], ex({ reps: 8, repRange: [8, 10], unit: 'kg' as never }), at('2026-09-18'))],
+    ['clean, linear step', () =>
+      suggestTarget([clean('2026-09-16', 135, 8, 3)], ex({ reps: 8, unit: 'kg' as never }), at('2026-09-18'))],
+    ['clean, with range (back to bottom)', () =>
+      suggestTarget([clean('2026-09-16', 135, 10, 3)], ex({ reps: 8, repRange: [8, 10], unit: 'kg' as never }), at('2026-09-18'))],
+  ]
+
+  it.each(scenarios)('%s: never says "lb" and never converts — unit:kg stays a round number', (_label, run) => {
+    const s = run()
+    expect(s.reason).not.toMatch(/\blb\b/)
+  })
+
+  it('shows the native kg number, not a converted one', () => {
+    const s = suggestTarget([], ex({ kg: 0, lastKg: null, loading: 'barbell', unit: 'kg' as never, plates: { barLb: 20, plates: [20, 15, 10, 5, 2.5, 1.25] } as never }), at('2026-09-18'))
+    expect(s.reason).toContain('20 kg')
+    expect(s.reason).not.toContain('44')
+  })
+
+  it('assisted sentences also follow the unit', () => {
+    const assistedHistory = (values: number[]): HistoryEntry[] =>
+      values.map((w, i) => ({
+        date: `2026-09-${10 + i}`, kg: w,
+        sets: [{ w, r: 8, assisted: true }, { w, r: 8, assisted: true }],
+      }))
+    const s = suggestTarget(
+      assistedHistory([40, 35, 30]),
+      ex({ reps: 8, assisted: true as never, loading: 'stack', unit: 'kg' as never }),
+      at('2026-09-18'),
+    )
+    expect(s.reason).not.toMatch(/\blb\b/)
+  })
+
+  it('defaults to lb when unit is not supplied — every existing test above this block already proves it', () => {
+    const s = suggestTarget([clean('2026-09-16', 135, 8, 3)], ex({ reps: 8 }), at('2026-09-18'))
+    expect(s.reason).toContain('lb')
   })
 })
 
@@ -385,13 +573,13 @@ describe('loadable weights', () => {
   })
 
   it('respects a machine stack that only moves in tens', () => {
-    const s = suggestTarget(lastAt(150), ex({ reps: 8, loading: 'stack', incrementLb: 10 }), at('2026-09-18'))
+    const s = suggestTarget(lastAt(150), ex({ reps: 8, loading: 'stack', increment: 10 }), at('2026-09-18'))
     expect(s.weight).toBe(160)
     expect(s.reason).toBe('+10 lb — clean 3×8 last time')
   })
 
   it('honours an explicit increment over the loading default', () => {
-    const s = suggestTarget(lastAt(135), ex({ reps: 8, loading: 'barbell', incrementLb: 2.5 }), at('2026-09-18'))
+    const s = suggestTarget(lastAt(135), ex({ reps: 8, loading: 'barbell', increment: 2.5 }), at('2026-09-18'))
     expect(s.weight).toBe(137.5)
   })
 
@@ -409,6 +597,61 @@ describe('loadable weights', () => {
   it('defaults to free loading, so nothing changes for lifts with no equipment set', () => {
     const s = suggestTarget(lastAt(50), ex({ reps: 8 }), at('2026-09-18'))
     expect(s.weight).toBe(52.5)
+  })
+})
+
+/**
+ * KG STEP SIZES — authored, not converted. 5 lb barbell plate pairs do
+ * not become 2.27 kg; they become 2.5 kg, a pair of real 1.25s. The
+ * dumbbell default is the case that proves it has to be authoring: a
+ * converted 5 lb is 2.27 kg, which rounds to 2.5 — the SAME number the
+ * barbell gets — when the real metric dumbbell convention is 2 kg racks,
+ * not 2.5. Two defaults that happen to agree after rounding would hide
+ * exactly this kind of error.
+ */
+describe('kg step sizes (authored defaults, not converted lb ones)', () => {
+  const kgEx = (over: Partial<ProgressionExercise> = {}): ProgressionExercise => ({
+    kg: 100, lastKg: null, reps: 8, sets: 3, unit: 'kg', ...over,
+  })
+  const kgLastAt = (kg: number) => [{ ...clean('2026-09-16', kg, 8, 3), unit: 'kg' as const }]
+
+  it('barbell: 2.5 kg, not a converted 2.27', () => {
+    const s = suggestTarget(kgLastAt(100), kgEx({ loading: 'barbell' }), at('2026-09-18'))
+    expect(s.weight).toBe(102.5)
+  })
+
+  it('dumbbell: 2 kg, NOT 2.5 — this is the one a naive conversion gets wrong', () => {
+    /* 49 is chosen so the two candidate step sizes diverge after snapping:
+       49 + 2 = 51, snapped to the nearest multiple of 2, is 52. The naive
+       5 lb → 2.27 kg → rounds-to-2.5 conversion would instead add 2.5 and
+       snap to the nearest multiple of 2.5, landing on 52.5 — a different,
+       checkable number, not just a different step. */
+    const s = suggestTarget(kgLastAt(49), kgEx({ loading: 'dumbbell' }), at('2026-09-18'))
+    expect(s.weight).toBe(52)
+  })
+
+  it('machine stack: 5 kg', () => {
+    const s = suggestTarget(kgLastAt(50), kgEx({ loading: 'stack' }), at('2026-09-18'))
+    expect(s.weight).toBe(55)
+  })
+
+  it('an explicit kg increment still wins over the loading default', () => {
+    const s = suggestTarget(kgLastAt(100), kgEx({ loading: 'barbell', increment: 1 }), at('2026-09-18'))
+    expect(s.weight).toBe(101)
+  })
+
+  it('the weight-banded fallback uses metric landmarks (60 kg, 20 kg), not converted ones', () => {
+    const heavy = suggestTarget(kgLastAt(65), kgEx({ loading: 'free' }), at('2026-09-18'))
+    const mid = suggestTarget(kgLastAt(25), kgEx({ loading: 'free' }), at('2026-09-18'))
+    const light = suggestTarget(kgLastAt(10), kgEx({ loading: 'free' }), at('2026-09-18'))
+    expect(heavy.weight).toBe(67.5)
+    expect(mid.weight).toBe(26)
+    expect(light.weight).toBe(10.5)
+  })
+
+  it('an lb exercise is completely unaffected by the kg tables existing', () => {
+    const s = suggestTarget([clean('2026-09-16', 50, 8, 3)], ex({ reps: 8, loading: 'dumbbell' }), at('2026-09-18'))
+    expect(s.weight).toBe(55)
   })
 })
 

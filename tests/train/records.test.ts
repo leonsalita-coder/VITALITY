@@ -596,6 +596,18 @@ describe('the edges that were still unpinned', () => {
     expect(nearMissCue(h, { weight: 194, reps: 1 }, 5, NOW)).toBeNull()
   })
 
+  it('defaults to lb when no unit is supplied', () => {
+    const h = [session('2026-09-01', 200, [1])]
+    expect(nearMissCue(h, { weight: 195, reps: 1 }, 5, NOW)).toContain('lb')
+  })
+
+  it('renders the athlete\'s own unit, never a hardcoded lb', () => {
+    const h = [session('2026-09-01', 200, [1])]
+    const cue = nearMissCue(h, { weight: 195, reps: 1 }, 5, NOW, 'kg')
+    expect(cue).toMatch(/5 kg under your best/)
+    expect(cue).not.toMatch(/\blb\b/)
+  })
+
   it('counts a session on the first day of the rolling window', () => {
     /* `entry.date < sinceDate` excludes; the edge day itself is IN.
        Moving that boundary drops a whole day out of every 12-month

@@ -1376,7 +1376,6 @@ var TrainEngine = (() => {
     HIGH_RPE: () => HIGH_RPE,
     HYPOTHESES: () => HYPOTHESES,
     LAYOFF_DAYS: () => LAYOFF_DAYS,
-    LB_PER_KG: () => LB_PER_KG,
     LOAD_SPIKE: () => LOAD_SPIKE,
     LOW_RECOVERY: () => LOW_RECOVERY,
     MAX_LOG_ENTRIES: () => MAX_LOG_ENTRIES,
@@ -1459,6 +1458,7 @@ var TrainEngine = (() => {
     collectSignals: () => collectSignals,
     compareScenarios: () => compareScenarios,
     contributionOf: () => contributionOf,
+    convertWeight: () => convertWeight,
     countsForProgression: () => countsForProgression,
     currentBodyweight: () => currentBodyweight,
     currentWeekStreak: () => currentWeekStreak,
@@ -1491,6 +1491,7 @@ var TrainEngine = (() => {
     frequencyGaps: () => frequencyGaps,
     hasLoggedWork: () => hasLoggedWork,
     hasObservedTiming: () => hasObservedTiming,
+    historyUnitsAgree: () => historyUnitsAgree,
     importCsv: () => importCsv,
     importJson: () => importJson,
     inWindow: () => inWindow,
@@ -1516,6 +1517,7 @@ var TrainEngine = (() => {
     nearMissCue: () => nearMissCue,
     nextDeloadState: () => nextDeloadState,
     normalizeClassification: () => normalizeClassification,
+    normalizeHistoryUnit: () => normalizeHistoryUnit,
     normalizeName: () => normalizeName2,
     normalizeOtherEntry: () => normalizeOtherEntry,
     normalizeShares: () => normalizeShares,
@@ -1606,6 +1608,14 @@ var TrainEngine = (() => {
     workingSets: () => workingSets,
     workingVolume: () => workingVolume
   });
+
+  // lib/train/units.ts
+  var LB_PER_KG = 2.2046226218;
+  var tidy = (n2) => Math.round(n2 * 100) / 100;
+  function convertWeight(value, from, to) {
+    if (from === to) return value;
+    return tidy(from === "kg" ? value * LB_PER_KG : value / LB_PER_KG);
+  }
 
   // lib/train/resample.ts
   var DEFAULT_ITERATIONS = 400;
@@ -1774,8 +1784,27 @@ var TrainEngine = (() => {
       if (!entry || typeof entry !== "object") continue;
       if (typeof entry.date !== "string" || !entry.date) continue;
       if (entry.off && !opts.includeOff) continue;
-      yield entry.sessionId ? entry : { ...entry, sessionId: `legacy:${entry.date}` };
+      const withSession = entry.sessionId ? entry : { ...entry, sessionId: `legacy:${entry.date}` };
+      yield withSession.unit ? withSession : { ...withSession, unit: "lb" };
     }
+  }
+  function normalizeHistoryUnit(entries, target) {
+    return (entries || []).map((entry) => {
+      const from = entry.unit || "lb";
+      if (from === target) return entry.unit ? entry : { ...entry, unit: target };
+      return {
+        ...entry,
+        unit: target,
+        kg: convertWeight(entry.kg, from, target),
+        sets: (entry.sets || []).map(
+          (set) => typeof set.w === "number" ? { ...set, w: convertWeight(set.w, from, target) } : set
+        )
+      };
+    });
+  }
+  function historyUnitsAgree(entries) {
+    const units = new Set((entries || []).map((e) => e.unit || "lb"));
+    return units.size <= 1;
   }
   function workingSets(entry) {
     return (entry.sets || []).filter(isWorkingSet);
@@ -2040,7 +2069,7 @@ var TrainEngine = (() => {
     }
     return { ...NO_PR, e1rm: value };
   }
-  function nearMissCue(history, prefill, incrementLb, now) {
+  function nearMissCue(history, prefill, incrementLb, now, unit = "lb") {
     const value = epley1RM(prefill.weight, prefill.reps);
     if (value == null) return null;
     const best = bestE1RM(history, { excludeDate: dateKey(now) });
@@ -2049,7 +2078,7 @@ var TrainEngine = (() => {
     if (deficit <= 0) return null;
     const window = Math.max(incrementLb, 0);
     if (deficit > window) return null;
-    return `${Math.round(deficit * 10) / 10} lb under your best`;
+    return `${Math.round(deficit * 10) / 10} ${unit} under your best`;
   }
 
   // lib/train/windows.ts
@@ -4209,7 +4238,7 @@ var TrainEngine = (() => {
   function defaultPlateConfig() {
     return { barLb: DEFAULT_BAR_LB, plates: [...DEFAULT_PLATES_LB] };
   }
-  var tidy = (n2) => Math.round(n2 * 100) / 100;
+  var tidy2 = (n2) => Math.round(n2 * 100) / 100;
   function loadableWeights(config, maxLb = 1e3) {
     const bar2 = Math.max(0, config.barLb || 0);
     const plates = (config.plates || []).filter((p) => p > 0).sort((a, b) => a - b);
@@ -4220,7 +4249,7 @@ var TrainEngine = (() => {
       const next = [];
       for (const load of frontier) {
         for (const plate of plates) {
-          const candidate = tidy(load + plate);
+          const candidate = tidy2(load + plate);
           if (candidate > limit || perSide.has(candidate)) continue;
           perSide.add(candidate);
           next.push(candidate);
@@ -4229,7 +4258,7 @@ var TrainEngine = (() => {
       frontier = next;
       if (perSide.size > 4e3) break;
     }
-    return [...perSide].map((side) => tidy(bar2 + side * 2)).sort((a, b) => a - b);
+    return [...perSide].map((side) => tidy2(bar2 + side * 2)).sort((a, b) => a - b);
   }
   function snapToLoadable(target, config) {
     const options = loadableWeights(config, Math.max(target * 2, 1e3));
@@ -4242,19 +4271,19 @@ var TrainEngine = (() => {
         bestGap = gap;
       }
     }
-    return tidy(best);
+    return tidy2(best);
   }
   function plateBreakdown(total, config) {
     const bar2 = Math.max(0, config.barLb || 0);
-    if (tidy(total) === tidy(bar2)) return [];
-    let remaining = tidy((total - bar2) / 2);
+    if (tidy2(total) === tidy2(bar2)) return [];
+    let remaining = tidy2((total - bar2) / 2);
     if (remaining < 0) return null;
     const plates = (config.plates || []).filter((p) => p > 0).sort((a, b) => b - a);
     const used = [];
     for (const plate of plates) {
       while (remaining >= plate - 1e-9) {
         used.push(plate);
-        remaining = tidy(remaining - plate);
+        remaining = tidy2(remaining - plate);
       }
     }
     return remaining <= 1e-9 ? used : null;
@@ -4264,7 +4293,7 @@ var TrainEngine = (() => {
   var DEFAULT_SECONDS_STEP = 5;
   var DEFAULT_METRES_STEP = 10;
   var LAYOFF_DAYS = 14;
-  var DEFAULT_INCREMENT = {
+  var DEFAULT_INCREMENT_LB = {
     barbell: 5,
     // 2.5 lb plate pairs
     dumbbell: 5,
@@ -4273,19 +4302,34 @@ var TrainEngine = (() => {
     // typical selectorized machine
     free: 0
   };
+  var DEFAULT_INCREMENT_KG = {
+    barbell: 2.5,
+    // a pair of 1.25s — the metric standard jump
+    dumbbell: 2,
+    // metric racks go in 2s, not a converted 2.5
+    stack: 5,
+    free: 0
+  };
   var EASY_RPE = 7;
   var GRIND_RPE = 9;
   function stepFor(weight, exercise) {
-    if (typeof exercise.incrementLb === "number" && exercise.incrementLb > 0) {
-      return exercise.incrementLb;
+    if (typeof exercise.increment === "number" && exercise.increment > 0) {
+      return exercise.increment;
     }
-    const preset = DEFAULT_INCREMENT[exercise.loading || "free"];
+    const unit = exercise.unit || "lb";
+    const table = unit === "kg" ? DEFAULT_INCREMENT_KG : DEFAULT_INCREMENT_LB;
+    const preset = table[exercise.loading || "free"];
     if (preset > 0) return preset;
+    if (unit === "kg") {
+      if (weight >= 60) return 2.5;
+      if (weight >= 20) return 1;
+      return 0.5;
+    }
     if (weight >= 135) return 5;
     if (weight >= 45) return 2.5;
     return 1;
   }
-  function tidy2(n2) {
+  function tidy3(n2) {
     return Math.round(n2 * 100) / 100;
   }
   function snapWeight(weight, exercise, reference) {
@@ -4294,7 +4338,7 @@ var TrainEngine = (() => {
       return snapToLoadable(weight, exercise.plates);
     }
     const step = stepFor(reference, exercise);
-    return tidy2(Math.round(weight / step) * step);
+    return tidy3(Math.round(weight / step) * step);
   }
   function localMidnight3(dateStr) {
     const [y, m2, d] = dateStr.split("-").map(Number);
@@ -4312,8 +4356,8 @@ var TrainEngine = (() => {
     if (days >= 21) return 0.85;
     return 0.95;
   }
-  function describeWeight(weight) {
-    return weight > 0 ? `${tidy2(weight)} lb` : "bodyweight";
+  function describeWeight(weight, unit = "lb") {
+    return weight > 0 ? `${tidy3(weight)} ${unit}` : "bodyweight";
   }
   function realSessions(history) {
     return (history || []).filter((entry) => entry && !entry.off);
@@ -4340,7 +4384,7 @@ var TrainEngine = (() => {
   function rampWeights(prior, days, exercise) {
     const dropped = snapWeight(prior * layoffFactor(days), exercise, prior);
     const mid = snapWeight(dropped + (prior - dropped) / 2, exercise, prior);
-    const target = tidy2(prior);
+    const target = tidy3(prior);
     const plan = [];
     for (const w of [dropped, dropped, mid, target]) {
       if (plan.length >= 2 && plan[plan.length - 1] === w) continue;
@@ -4354,6 +4398,7 @@ var TrainEngine = (() => {
     const last = sessions.length ? sessions[sessions.length - 1] : null;
     const [minReps, maxReps] = rangeFor(exercise);
     const hasRange = maxReps > minReps;
+    const unit = exercise.unit || "lb";
     const plan = deloadPlan(exercise.deload || null, exercise.trainingAge);
     if (plan.weight != null && exercise.deload) {
       const weight = snapWeight(plan.weight, exercise, plan.weight);
@@ -4362,7 +4407,8 @@ var TrainEngine = (() => {
           weight,
           reps: minReps,
           basis: "deload",
-          reason: `back to ${describeWeight(weight)} \u2014 easing out of the deload`
+          estimated: false,
+          reason: `back to ${describeWeight(weight, unit)} \u2014 easing out of the deload`
         };
       }
       if (exercise.deload.kind === "volume") {
@@ -4371,25 +4417,47 @@ var TrainEngine = (() => {
           weight,
           reps: minReps,
           basis: "deload",
-          reason: `holding at ${describeWeight(weight)} \u2014 ${cut}% fewer sets while recovery catches up`
+          estimated: false,
+          reason: `holding at ${describeWeight(weight, unit)} \u2014 ${cut}% fewer sets while recovery catches up`
         };
       }
       return {
         weight,
         reps: minReps,
         basis: "deload",
+        estimated: false,
         /* `sessions` absent means the record does not say how far in it
            is, and a record that does not say is at the start. */
-        reason: `holding at ${describeWeight(weight)} \u2014 deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD_SESSIONS}`
+        reason: `holding at ${describeWeight(weight, unit)} \u2014 deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD_SESSIONS}`
       };
     }
     if (!last) {
-      const weight = tidy2(exercise.lastKg != null ? exercise.lastKg : exercise.kg || 0);
+      if (exercise.lastKg != null || (exercise.kg ?? 0) > 0) {
+        const weight = tidy3(exercise.lastKg != null ? exercise.lastKg : exercise.kg || 0);
+        return {
+          weight,
+          reps: minReps,
+          basis: "new",
+          estimated: false,
+          reason: `starting at ${describeWeight(weight, unit)} \u2014 first time logging this`
+        };
+      }
+      if (exercise.loading === "barbell") {
+        const bar2 = exercise.plates?.barLb ?? DEFAULT_BAR_LB;
+        return {
+          weight: bar2,
+          reps: minReps,
+          basis: "new",
+          estimated: true,
+          reason: `starting at the empty bar (${describeWeight(bar2, unit)}) \u2014 a standard first weight, not yet tuned to you`
+        };
+      }
       return {
-        weight,
+        weight: 0,
         reps: minReps,
-        basis: "new",
-        reason: `starting at ${describeWeight(weight)} \u2014 first time logging this`
+        basis: "unknown",
+        estimated: true,
+        reason: "no starting weight on record yet \u2014 tell us what you lift here"
       };
     }
     const sets = workingSets(last);
@@ -4397,7 +4465,7 @@ var TrainEngine = (() => {
     const missedLast = (last.sets || []).some((set) => set.fail);
     const assisted = exercise.assisted === true || (last.sets || []).some((set) => set.assisted);
     const assistUsed = sets.length ? Math.min(...sets.map((set) => setWeight(last, set))) : 0;
-    const held = assisted ? tidy2(assistUsed) : tidy2(topWorkingWeight(last) || last.kg || 0);
+    const held = assisted ? tidy3(assistUsed) : tidy3(topWorkingWeight(last) || last.kg || 0);
     const layoff = findLayoff(sessions, now);
     if (layoff) {
       const ramp = rampWeights(layoff.priorWeight, layoff.days, exercise);
@@ -4409,7 +4477,8 @@ var TrainEngine = (() => {
             weight: held,
             reps: minReps,
             basis: "miss",
-            reason: `holding at ${describeWeight(held)} \u2014 missed the last set`
+            estimated: false,
+            reason: `holding at ${describeWeight(held, unit)} \u2014 missed the last set`
           };
         }
         const weight = ramp[step2];
@@ -4418,7 +4487,8 @@ var TrainEngine = (() => {
             weight,
             reps: minReps,
             basis: "layoff",
-            reason: `back to ${describeWeight(weight)} \u2014 first session after ${layoff.days} days off`
+            estimated: false,
+            reason: `back to ${describeWeight(weight, unit)} \u2014 first session after ${layoff.days} days off`
           };
         }
         if (weight === ramp[step2 - 1]) {
@@ -4426,15 +4496,17 @@ var TrainEngine = (() => {
             weight,
             reps: minReps,
             basis: "layoff",
-            reason: `holding at ${describeWeight(weight)} \u2014 second session back`
+            estimated: false,
+            reason: `holding at ${describeWeight(weight, unit)} \u2014 second session back`
           };
         }
-        const delta2 = tidy2(weight - ramp[step2 - 1]);
+        const delta2 = tidy3(weight - ramp[step2 - 1]);
         return {
           weight,
           reps: minReps,
           basis: "layoff",
-          reason: `+${delta2} lb \u2014 easing back to your ${describeWeight(layoff.priorWeight)} working weight`
+          estimated: false,
+          reason: `+${delta2} ${unit} \u2014 easing back to your ${describeWeight(layoff.priorWeight, unit)} working weight`
         };
       }
     }
@@ -4443,7 +4515,8 @@ var TrainEngine = (() => {
         weight: held,
         reps: minReps,
         basis: "miss",
-        reason: `holding at ${describeWeight(held)} \u2014 nothing logged last time`
+        estimated: false,
+        reason: `holding at ${describeWeight(held, unit)} \u2014 nothing logged last time`
       };
     }
     if (!countsForProgression(last)) {
@@ -4451,7 +4524,8 @@ var TrainEngine = (() => {
         weight: held,
         reps: minReps,
         basis: "miss",
-        reason: `holding at ${describeWeight(held)} \u2014 last session was left unfinished`
+        estimated: false,
+        reason: `holding at ${describeWeight(held, unit)} \u2014 last session was left unfinished`
       };
     }
     if (missedLast) {
@@ -4459,7 +4533,8 @@ var TrainEngine = (() => {
         weight: held,
         reps: minReps,
         basis: "miss",
-        reason: `holding at ${describeWeight(held)} \u2014 missed the last set`
+        estimated: false,
+        reason: `holding at ${describeWeight(held, unit)} \u2014 missed the last set`
       };
     }
     const lowest = ranged.length ? Math.min(...ranged.map((set) => set.r || 0)) : Math.min(...sets.map((set) => set.r || 0));
@@ -4468,7 +4543,8 @@ var TrainEngine = (() => {
         weight: held,
         reps: minReps,
         basis: "miss",
-        reason: `holding at ${describeWeight(held)} \u2014 short of ${minReps} reps last time`
+        estimated: false,
+        reason: `holding at ${describeWeight(held, unit)} \u2014 short of ${minReps} reps last time`
       };
     }
     const shape = `${ranged.length || sets.length}\xD7${lowest}`;
@@ -4478,7 +4554,8 @@ var TrainEngine = (() => {
         weight: held,
         reps: minReps,
         basis: "amrap",
-        reason: `holding at ${describeWeight(held)} \u2014 ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`
+        estimated: false,
+        reason: `holding at ${describeWeight(held, unit)} \u2014 ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`
       };
     }
     if (lowest < maxReps) {
@@ -4486,6 +4563,7 @@ var TrainEngine = (() => {
         weight: held,
         reps: lowest + 1,
         basis: "clean",
+        estimated: false,
         reason: `same weight, chase ${lowest + 1} reps \u2014 hit ${shape} last time`
       };
     }
@@ -4494,6 +4572,7 @@ var TrainEngine = (() => {
         weight: 0,
         reps: minReps,
         basis: "clean",
+        estimated: false,
         reason: `bodyweight \u2014 clean ${shape} last time`
       };
     }
@@ -4504,7 +4583,8 @@ var TrainEngine = (() => {
         weight: held,
         reps: minReps,
         basis: "clean",
-        reason: `holding at ${describeWeight(held)} \u2014 clean ${shape} but grinding at RPE ${tidy2(rpe)}`
+        estimated: false,
+        reason: `holding at ${describeWeight(held, unit)} \u2014 clean ${shape} but grinding at RPE ${tidy3(rpe)}`
       };
     }
     const base = amrap && amrap.verdict === "under_loaded" ? amrap.multiplier : rpe != null && rpe <= EASY_RPE ? 2 : 1;
@@ -4512,46 +4592,59 @@ var TrainEngine = (() => {
     const multiplier = damp ? Math.min(base, Math.max(1, damp.maxMultiplier)) : base;
     if (assisted) {
       const eased = Math.max(0, snapWeight(Math.max(0, held - step * multiplier), exercise, held));
-      const removed = tidy2(held - eased);
+      const removed = tidy3(held - eased);
       return {
         weight: eased,
         reps: minReps,
         basis: "clean",
-        reason: eased === 0 ? `unassisted \u2014 clean ${shape} with only ${held} lb of help last time` : `\u2212${removed} lb assistance \u2014 clean ${shape} last time`
+        estimated: false,
+        reason: eased === 0 ? `unassisted \u2014 clean ${shape} with only ${held} ${unit} of help last time` : `\u2212${removed} ${unit} assistance \u2014 clean ${shape} last time`
       };
     }
     const next = snapWeight(held + step * multiplier, exercise, held);
-    const delta = tidy2(next - held);
+    const delta = tidy3(next - held);
     if (multiplier > 1) {
       return {
         weight: next,
         reps: minReps,
         basis: "clean",
-        reason: amrap && amrap.verdict === "under_loaded" ? `+${delta} lb \u2014 ${amrap.reps} reps to failure on a ${amrap.target}-rep target, that was too light` : `+${delta} lb \u2014 ${shape} at RPE ${tidy2(rpe)}, room to move`
+        estimated: false,
+        reason: amrap && amrap.verdict === "under_loaded" ? `+${delta} ${unit} \u2014 ${amrap.reps} reps to failure on a ${amrap.target}-rep target, that was too light` : `+${delta} ${unit} \u2014 ${shape} at RPE ${tidy3(rpe)}, room to move`
       };
     }
     return {
       weight: next,
       reps: minReps,
       basis: "clean",
-      reason: hasRange ? `+${delta} lb, back to ${minReps} reps \u2014 hit ${shape} last time` : `+${delta} lb \u2014 clean ${shape} last time`
+      estimated: false,
+      reason: hasRange ? `+${delta} ${unit}, back to ${minReps} reps \u2014 hit ${shape} last time` : `+${delta} ${unit} \u2014 clean ${shape} last time`
     };
   }
   function suggestNonLoad(kind, sessions, exercise) {
     const real = sessions.filter((entry) => workingSets(entry).length > 0);
-    const read = kind === "reps_only" ? topWorkingReps : kind === "time" ? topWorkingSeconds : topWorkingMetres;
-    const unit = kind === "reps_only" ? " reps" : kind === "time" ? "s" : "m";
-    const step = kind === "reps_only" ? 1 : kind === "time" ? exercise.incrementSeconds || DEFAULT_SECONDS_STEP : exercise.incrementMetres || DEFAULT_METRES_STEP;
-    const put = (value, basis, reason) => ({
+    const repCounted = kind === "reps_only" || kind === "bodyweight" || kind === "weighted_bodyweight";
+    const read = repCounted ? topWorkingReps : kind === "time" ? topWorkingSeconds : topWorkingMetres;
+    const unit = repCounted ? " reps" : kind === "time" ? "s" : "m";
+    const step = repCounted ? 1 : kind === "time" ? exercise.incrementSeconds || DEFAULT_SECONDS_STEP : exercise.incrementMetres || DEFAULT_METRES_STEP;
+    const put = (value, basis, reason, estimated = false) => ({
       kind,
       weight: null,
-      reps: kind === "reps_only" ? value : null,
+      reps: repCounted ? value : null,
       seconds: kind === "time" || kind === "time_distance" ? value : null,
       metres: kind === "distance" || kind === "time_distance" ? value : null,
       basis,
+      estimated,
       reason
     });
     if (!real.length) {
+      if (repCounted) {
+        return put(
+          0,
+          "unknown",
+          "no reps on record yet \u2014 do as many clean reps as you can, and we'll tune from there",
+          true
+        );
+      }
       return put(step, "new", `starting at ${step}${unit} \u2014 first time logging this`);
     }
     const last = real[real.length - 1];
@@ -4567,7 +4660,8 @@ var TrainEngine = (() => {
     return put(current + step, "clean", `+${step}${unit} \u2014 clean ${sets}\xD7${current}${unit} last time`);
   }
   function suggestTarget(history, exercise, now) {
-    const all = realSessions(history);
+    const agreeing = normalizeHistoryUnit(history, exercise.unit || "lb");
+    const all = realSessions(agreeing);
     const declared = exercise.kind;
     const kind = declared || (all.length ? entryKind(all[all.length - 1]) : DEFAULT_SET_KIND);
     const sessions = declared ? all.filter((entry) => entryKind(entry) === kind) : all;
@@ -4580,6 +4674,7 @@ var TrainEngine = (() => {
       seconds: null,
       metres: null,
       basis: answer.basis,
+      estimated: answer.estimated,
       reason: answer.reason
     };
   }
@@ -6392,7 +6487,7 @@ Say that back in one short sentence, in the second person, keeping the number ex
   }
 
   // lib/train/import.ts
-  var LB_PER_KG = 2.2046226218;
+  var LB_PER_KG2 = 2.2046226218;
   function parseCsv(text) {
     const rows = [];
     let row = [];
@@ -6468,10 +6563,10 @@ Say that back in one short sentence, in the second person, keeping the number ex
       let weightLb;
       if (source === "hevy") {
         const kg = num(at(row, "weight_kg"));
-        weightLb = kg === void 0 ? void 0 : round11(kg * LB_PER_KG);
+        weightLb = kg === void 0 ? void 0 : round11(kg * LB_PER_KG2);
       } else {
         const w = num(at(row, "weight"));
-        weightLb = w === void 0 ? void 0 : strongUnit === "kg" ? round11(w * LB_PER_KG) : w;
+        weightLb = w === void 0 ? void 0 : strongUnit === "kg" ? round11(w * LB_PER_KG2) : w;
       }
       const km = num(at(row, "distance_km"));
       const distance = num(at(row, "distance"));
@@ -7245,8 +7340,16 @@ function volumeOptsFor(e, date){
     bodyweightFactor: bodyweightFactorFor(e),
   };
 }
+/* A standard kg bar and plate set — not a conversion of the lb default.
+   20 kg is the real, round weight of an Olympic kg bar; 44.09 (45 lb
+   converted) is not a number a kg lifter has ever seen on a bar. The lb
+   default (TrainEngine.defaultPlateConfig) stays lb-only by design — this
+   is the shell's own fallback for the one unit it actually knows about. */
+const KG_PLATE_CONFIG = { barLb: 20, plates: [25, 20, 15, 10, 5, 2.5] };
 function plateConfig(){
-  return STATE.plateConfig || TrainEngine.defaultPlateConfig();
+  if(STATE.plateConfig) return STATE.plateConfig;
+  if(STATE.unit==='kg') return KG_PLATE_CONFIG;
+  return TrainEngine.defaultPlateConfig();
 }
 /* Where today's session stands, in the engine's vocabulary. */
 function currentSessionState(){
@@ -8395,6 +8498,9 @@ function analysisOptsFor(){
 function progressionInputFor(e, rx){
   return {
     plates: loadingFor(e)==='barbell' ? plateConfig() : undefined,
+    /* The only place the engine learns which word to use in a sentence —
+       STATE.unit is the one place that word actually lives. */
+    unit: STATE.unit==='kg' ? 'kg' : 'lb',
     kg: rx.kg,
     /* With no history, the weight they told us at setup IS the basis —
        stored as a starting weight rather than a fabricated session, which
@@ -8715,15 +8821,20 @@ function renderPill(e, rx, idx){
      suggestion is about the WORKING set and would put the work on the
      warm-up. */
   const ramp = rampAt(e, idx);
-  const prefillKg = s?s.kg:(ramp?ramp.kg:((suggestion && suggestion.weight!=null)?suggestion.weight:rx.kg));
+  /* basis 'unknown' means the engine has nothing — no weight, no rep count
+     — and said so rather than guessing. Prefilling 0 here would silently
+     turn that honesty back into a fake suggestion, the exact bug this
+     exists to close. Leave the field genuinely empty instead. */
+  const prefillKg = s?s.kg:(ramp?ramp.kg:(suggestion&&suggestion.basis==='unknown'?'':((suggestion && suggestion.weight!=null)?suggestion.weight:rx.kg)));
   /* tint the input only when the suggestion is an actual step up */
   const bumped = !logged && !!suggestion && suggestion.basis==='clean' && suggestion.weight>0;
-  const prefillR = s?s.reps:(ramp?ramp.reps:((suggestion && suggestion.reps!=null)?suggestion.reps:rx.reps));
+  const prefillR = s?s.reps:(ramp?ramp.reps:(suggestion&&suggestion.basis==='unknown'?'':((suggestion && suggestion.reps!=null)?suggestion.reps:rx.reps)));
   /* Anticipation beats confetti: if the prefill lands just under the best
      estimated 1RM, say so before the set rather than celebrating after. */
   const nearMiss = logged ? null : TrainEngine.nearMissCue(
     histFor(e).filter(x=>!x.off), { weight:prefillKg, reps:prefillR },
-    (STATE.customLib&&STATE.customLib[e.id]&&STATE.customLib[e.id].incrementLb)||5, Date.now());
+    (STATE.customLib&&STATE.customLib[e.id]&&STATE.customLib[e.id].incrementLb)||5, Date.now(),
+    STATE.unit==='kg'?'kg':'lb');
   const pr = prFor(e, idx);
   const setK=kindFor(e);
   const row=document.createElement('div'); row.className='pill '+(kind==='failed'?'failed':(kind==='done'?'done':''))+((s&&s.warmup)?' warmup':'')+(logged?'':' tappable');
@@ -9052,16 +9163,18 @@ function repeatLastSession(e){
  */
 function rollupFor(e, date){
   const done = e.log.filter(s=>s&&!s.fail);
-  /* A backdated edit (date !== today) is a whole-day rewrite by design —
-     the popup replaces everything logged for that day, and it has no
-     "current session" to distinguish. Only for TODAY does a second row
-     on the same date mean a second, distinct session rather than an
-     edit of the one already open: the sessionId check applies there and
-     nowhere else, so history edited from the calendar keeps behaving
-     exactly as it always did. */
-  const isToday = date===today;
-  const sid = isToday ? curSession().id : null;
-  let h = histFor(e).filter(x=>x.date!==date || (isToday && x.sessionId!==sid));
+  /* ONE rule, live or backdated: only the row(s) belonging to THIS write's
+     own session get replaced, never the whole date. A live exercise object
+     carries no sessionId of its own, so it falls back to the open session's
+     id — exactly the id every row written today already carries. A
+     backdated write names its own session explicitly (editPastSession:
+     the existing row's id when editing one, a fresh id when creating one),
+     so it gets the same real exclusion instead of none. Every existing row
+     already has a real sessionId by the time this runs — migrateHistorySessionIds
+     stamps 'legacy:'+date on anything still missing one at boot — so this
+     comparison is meaningful for every row, not just today's. */
+  const sid = e.sessionId || (date===today ? curSession().id : newSessionId());
+  let h = histFor(e).filter(x=>x.date!==date || x.sessionId!==sid);
   if(done.length){
     /* Per-set weight and the warm-up flag are written from here on, so
        volume and e1RM can tell a ramp-up from the work. Older rows have
@@ -9101,7 +9214,7 @@ function rollupFor(e, date){
     /* The superset this lift was in, recorded with the session. Rest is
        only comparable between sessions of the same shape, and without
        this a switch away from supersets reads as rushing the rest. */
-    const row={date, kg: top ? top.kg : prescription(e).kg, sets, sessionId: isToday ? sid : date};
+    const row={date, kg: top ? top.kg : prescription(e).kg, sets, sessionId: sid};
     if(e.group) row.group=e.group;
     h.push(row);
     h.sort((a,b)=>a.date.localeCompare(b.date));
@@ -9772,9 +9885,15 @@ function editPastSession(id, date){
   const existing=(STATE.history[id]||[]).find(x=>x.date===date);
   const kind=kindFor({id});
   /* A temporary session exercise, seeded from whatever that day already
-     holds, so editing and creating are the same operation. */
+     holds, so editing and creating are the same operation. Its sessionId
+     is what makes that true at the rollupFor level too: re-opening and
+     re-saving an existing entry carries its own id forward, so the save
+     replaces that one row in place rather than orphaning it under a fresh
+     id; a date with nothing yet gets a fresh id, same as a brand-new live
+     session would. */
   const draft={
     id, name:STATE.exerciseNames[id]||id, kind,
+    sessionId: existing ? existing.sessionId : newSessionId(),
     log:(existing? (existing.sets||[]) : []).map(row=>({
       kind:row.kind||kind, kg:row.w, reps:row.r, s:row.s, m:row.m,
       warmup:row.warmup, fail:row.fail, rpe:row.rpe,

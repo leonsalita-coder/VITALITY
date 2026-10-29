@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
-import { readableEntries, type HistoryEntry } from '../../lib/train/sets'
+import { readableEntries, normalizeHistoryUnit, historyUnitsAgree, type HistoryEntry } from '../../lib/train/sets'
 
 /**
  * One reader for history rows, because four modules got it wrong.
@@ -21,7 +21,7 @@ describe('rows that can be read at all', () => {
      sessionId on anything that lacks one (see 'the migration' below),
      so every expected shape here carries it. Prefixed `legacy:` — see
      that section for why the bare date isn't safe to default to. */
-  const okStamped = { ...ok, sessionId: `legacy:${ok.date}` }
+  const okStamped = { ...ok, sessionId: `legacy:${ok.date}`, unit: 'lb' }
 
   it('yields a well-formed row', () => {
     expect([...readableEntries([ok])]).toEqual([okStamped])
@@ -52,7 +52,7 @@ describe('rows that can be read at all', () => {
        training information of its own. */
     const rest = { ...ok, off: true }
     expect([...readableEntries([rest, ok], { includeOff: true })])
-      .toEqual([{ ...rest, sessionId: `legacy:${rest.date}` }, okStamped])
+      .toEqual([{ ...rest, sessionId: `legacy:${rest.date}`, unit: 'lb' }, okStamped])
   })
 
   it('handles a missing list without complaint', () => {
@@ -126,6 +126,98 @@ describe('the migration', () => {
     const b = { date: '2026-09-19', kg: 185 }
     const [ra, rb] = [...readableEntries([a, b])]
     expect(ra.sessionId).toBe(rb.sessionId)
+  })
+})
+
+/**
+ * THE SECOND MIGRATION: unit, same discipline as sessionId above.
+ *
+ * Every row written before kg support existed is exactly as old as this
+ * field, and the one true thing about all of them is that the whole
+ * system was pounds throughout — store, display, import, stepFor,
+ * plates. 'lb' is not a guess about an unmarked row; it is what every
+ * unmarked row actually is.
+ */
+describe('the second migration: unit', () => {
+  it('stamps unit = lb on a row that has none', () => {
+    const [entry] = [...readableEntries([{ date: '2026-09-19', kg: 100 }])]
+    expect(entry.unit).toBe('lb')
+  })
+
+  it('leaves a real unit untouched', () => {
+    const withUnit = { date: '2026-09-19', kg: 100, unit: 'kg' as const }
+    const [entry] = [...readableEntries([withUnit])]
+    expect(entry.unit).toBe('kg')
+  })
+})
+
+describe('normalizeHistoryUnit', () => {
+  it('converts a kg row to lb, leaves an lb row untouched', () => {
+    const rows: HistoryEntry[] = [
+      { date: '2026-09-18', kg: 100, unit: 'kg', sets: [{ w: 100, r: 5 }] },
+      { date: '2026-09-19', kg: 225, unit: 'lb', sets: [{ w: 225, r: 5 }] },
+    ]
+    const [kgRow, lbRow] = normalizeHistoryUnit(rows, 'lb')
+    expect(kgRow.unit).toBe('lb')
+    expect(kgRow.kg).toBeCloseTo(220.46, 1)
+    expect(kgRow.sets![0].w).toBeCloseTo(220.46, 1)
+    expect(lbRow).toEqual(rows[1])
+  })
+
+  it('treats an unmarked row as lb, same as readableEntries', () => {
+    const rows: HistoryEntry[] = [{ date: '2026-09-19', kg: 225, sets: [{ w: 225, r: 5 }] }]
+    const [row] = normalizeHistoryUnit(rows, 'lb')
+    expect(row.unit).toBe('lb')
+    expect(row.kg).toBe(225)
+  })
+
+  it('does not mutate what it is given', () => {
+    const rows: HistoryEntry[] = [{ date: '2026-09-18', kg: 100, unit: 'kg', sets: [{ w: 100, r: 5 }] }]
+    const snapshot = JSON.stringify(rows)
+    normalizeHistoryUnit(rows, 'lb')
+    expect(JSON.stringify(rows)).toBe(snapshot)
+  })
+
+  it('converts lb to kg too, not just kg to lb', () => {
+    const rows: HistoryEntry[] = [{ date: '2026-09-19', kg: 220.46, unit: 'lb', sets: [{ w: 220.46, r: 5 }] }]
+    const [row] = normalizeHistoryUnit(rows, 'kg')
+    expect(row.unit).toBe('kg')
+    expect(row.kg).toBeCloseTo(100, 0)
+  })
+})
+
+describe('historyUnitsAgree', () => {
+  it('is true when every row shares a unit', () => {
+    const rows: HistoryEntry[] = [
+      { date: '2026-09-18', kg: 100, unit: 'kg' },
+      { date: '2026-09-19', kg: 105, unit: 'kg' },
+    ]
+    expect(historyUnitsAgree(rows)).toBe(true)
+  })
+
+  it('is true for an all-unmarked (legacy) history — they all agree on lb', () => {
+    const rows: HistoryEntry[] = [{ date: '2026-09-18', kg: 225 }, { date: '2026-09-19', kg: 230 }]
+    expect(historyUnitsAgree(rows)).toBe(true)
+  })
+
+  it('is false when rows disagree', () => {
+    const rows: HistoryEntry[] = [
+      { date: '2026-09-18', kg: 100, unit: 'kg' },
+      { date: '2026-09-19', kg: 225, unit: 'lb' },
+    ]
+    expect(historyUnitsAgree(rows)).toBe(false)
+  })
+
+  it('is false when a marked row meets an unmarked (legacy lb) one of a different unit', () => {
+    const rows: HistoryEntry[] = [
+      { date: '2026-09-18', kg: 100, unit: 'kg' },
+      { date: '2026-09-19', kg: 225 },
+    ]
+    expect(historyUnitsAgree(rows)).toBe(false)
+  })
+
+  it('is true for an empty history', () => {
+    expect(historyUnitsAgree([])).toBe(true)
   })
 })
 
