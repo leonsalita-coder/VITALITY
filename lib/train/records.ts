@@ -306,6 +306,7 @@ export function nearMissCue(
   prefill: { weight: number; reps: number },
   incrementLb: number,
   now: number,
+  unit: 'lb' | 'kg' = 'lb',
 ): string | null {
   const value = epley1RM(prefill.weight, prefill.reps)
   if (value == null) return null
@@ -315,5 +316,5 @@ export function nearMissCue(
   if (deficit <= 0) return null
   const window = Math.max(incrementLb, 0)
   if (deficit > window) return null
-  return `${Math.round(deficit * 10) / 10} lb under your best`
+  return `${Math.round(deficit * 10) / 10} ${unit} under your best`
 }

@@ -1,4 +1,7 @@
 import { bodyweightLoad } from './bodyweight'
+import { convertWeight, type WeightUnit } from './units'
+
+export type { WeightUnit }
 
 /**
  * Set-level primitives.
@@ -139,6 +142,18 @@ export interface HistoryEntry {
    * exactly as history has always behaved.
    */
   sessionId?: string
+  /**
+   * The unit `kg` and every `sets[].w` on THIS row are actually in.
+   *
+   * A stored weight is a number and its unit, together — never just the
+   * number. Absent means the row predates kg support, which
+   * readableEntries resolves to 'lb': the one true thing about every row
+   * this system held before kg existed at all, the same way an absent
+   * sessionId resolves to the row's own date. Nothing ever reinterprets
+   * a row by changing this after the fact; a display-unit change or an
+   * import converts at read time instead. See normalizeHistoryUnit.
+   */
+  unit?: WeightUnit
 }
 
 export interface VolumeOptions {
@@ -271,8 +286,47 @@ export function* readableEntries(
        just moved from "no sessionId" to "two things synthesizing the
        same one". The namespace makes that structurally impossible
        instead of merely unlikely. */
-    yield entry.sessionId ? entry : { ...entry, sessionId: `legacy:${entry.date}` }
+    const withSession = entry.sessionId ? entry : { ...entry, sessionId: `legacy:${entry.date}` }
+    yield withSession.unit ? withSession : { ...withSession, unit: 'lb' }
   }
+}
+
+/**
+ * Every row in one unit, so an aggregating read never has to ask twice.
+ *
+ * A row with no unit resolves to 'lb', the same migration readableEntries
+ * applies — this function does not require its input to have passed
+ * through the reader first, so a caller with its own raw filter (several
+ * still have one) gets the same correct default either way. A row
+ * already in the target unit passes through unchanged, by reference;
+ * only a disagreeing row is copied and converted. Pure: returns a new
+ * array, never rewrites what it was given.
+ */
+export function normalizeHistoryUnit(entries: HistoryEntry[], target: WeightUnit): HistoryEntry[] {
+  return (entries || []).map((entry) => {
+    const from = entry.unit || 'lb'
+    if (from === target) return entry.unit ? entry : { ...entry, unit: target }
+    return {
+      ...entry,
+      unit: target,
+      kg: convertWeight(entry.kg, from, target),
+      sets: (entry.sets || []).map((set) =>
+        typeof set.w === 'number' ? { ...set, w: convertWeight(set.w, from, target) } : set,
+      ),
+    }
+  })
+}
+
+/**
+ * Whether every row claims the same unit — checkable, not assumed.
+ *
+ * An unmarked (legacy) row counts as 'lb' here too, same as everywhere
+ * else: a history of all-legacy rows agrees with itself, and a legacy
+ * row sitting next to a real 'kg' row disagrees, exactly as it should.
+ */
+export function historyUnitsAgree(entries: HistoryEntry[]): boolean {
+  const units = new Set((entries || []).map((e) => e.unit || 'lb'))
+  return units.size <= 1
 }
 
 export function workingSets(entry: HistoryEntry): HistorySet[] {

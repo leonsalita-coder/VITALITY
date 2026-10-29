@@ -413,18 +413,18 @@ describe('squat in the morning, squat in the evening', () => {
     expect(sets).toBe(4) // 3 morning + 1 logged-so-far evening
   }, 60_000)
 
-  it.fails('keeps both backdated sessions on the same past date — currently inherited, not fixed', async () => {
-    /* THE HOLE THE isToday SCOPING LEAVES. rollupFor's sessionId check
-       only runs when `date === today`; for any other date it collapses
-       back to `x.date !== date`, the exact overwrite this feature exists
-       to fix — just reached through the history editor instead of a live
-       session. Confirmed by running it: two backdated writes to the same
-       past date, same lift, through the real rollupFor(draft, date) path
-       the history-edit popup uses. See docs/two-a-day-decisions.md,
-       "Known limitation: the guard is scoped to today".
-       This is deliberately out of scope for THIS command — isToday is a
-       narrow, considered cut, not an oversight — but it must stay
-       visible rather than silently read as "the guard is done". */
+  it('keeps both backdated sessions on the same past date', async () => {
+    /* THE HOLE THE isToday SCOPING LEFT, NOW CLOSED. rollupFor's sessionId
+       exclusion used to run only when `date === today`; for any other date
+       it collapsed back to `x.date !== date` — the exact overwrite this
+       feature exists to fix, just reached through the history editor
+       instead of a live session. Fixed by giving every write, live or
+       backdated, a real sessionId to exclude by: a live exercise object
+       falls back to the open session's id; a backdated write neither of
+       these two drafts names explicitly gets a fresh one per call, so two
+       independent backdated writes to the same date are correctly treated
+       as two independent sessions — exactly as two live sessions already
+       were. See docs/plans/heatmap.md §16. */
     const { run } = await boot()
     const PAST = '2026-08-01'
     run(`(function(){
@@ -442,5 +442,29 @@ describe('squat in the morning, squat in the evening', () => {
     const sets = rows.reduce((n: number, r: any) => n + (r.sets || []).length, 0)
     expect(rows).toHaveLength(2)
     expect(sets).toBe(5)
+  }, 60_000)
+
+  it('editing and re-saving the SAME backdated entry updates it in place, not a duplicate', async () => {
+    /* The other half of the same fix: a fresh sessionId per backdated
+       write (above) must not turn "open the editor, tweak a set, save"
+       into runaway duplication. editPastSession carries the EXISTING
+       row's own sessionId forward when there is one, so rollupFor excludes
+       and replaces that same row instead of leaving it behind under a new
+       id. Proven through the real UI path — editPastSession + the actual
+       #bdSave click — not a direct rollupFor call, since the id-reuse
+       decision lives in editPastSession, not in rollupFor itself. */
+    const { run } = await boot()
+    const PAST = '2026-08-01'
+    run(`(function(){ editPastSession('squat', '${PAST}'); return true; })()`)
+    run(`(function(){ document.querySelector('#bdAdd').click(); return true; })()`)
+    run(`(function(){ document.querySelector('#bdSave').click(); return true; })()`)
+    run(`(function(){ editPastSession('squat', '${PAST}'); return true; })()`)
+    run(`(function(){ document.querySelector('#bdAdd').click(); return true; })()`)
+    run(`(function(){ document.querySelector('#bdSave').click(); return true; })()`)
+    const rows = JSON.parse(String(run(`JSON.stringify(STATE.history.squat || [])`)))
+      .filter((r: any) => r.date === PAST)
+    const sets = rows.reduce((n: number, r: any) => n + (r.sets || []).length, 0)
+    expect(rows).toHaveLength(1)
+    expect(sets).toBe(2)
   }, 60_000)
 })
