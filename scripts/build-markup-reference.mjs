@@ -91,14 +91,14 @@ const state = () => ({
     curl: history('curl', 12),
   },
   customLib: {
-    bench: { equipment: 'Barbell', kind: 'reps_weight', incrementLb: 5,
+    bench: { equipment: 'Barbell', kind: 'reps_weight', increment: 5,
       primary: [{ muscle: 'chest', share: 0.6 }, { muscle: 'triceps', share: 0.4 }],
       gist: 'A solid lift. Keep the reps clean and controlled.',
       steps: ['Set up tight', 'Move with control', 'Full range, every rep'],
       cues: ['Control the negative', 'Full range of motion'] },
-    row: { equipment: 'Barbell', kind: 'reps_weight', incrementLb: 5, primary: [{ muscle: 'upper_back', share: 1 }] },
-    squat: { equipment: 'Barbell', kind: 'reps_weight', incrementLb: 5, primary: [{ muscle: 'quads', share: 1 }] },
-    curl: { equipment: 'Barbell', kind: 'reps_weight', incrementLb: 2.5, primary: [{ muscle: 'biceps', share: 1 }] },
+    row: { equipment: 'Barbell', kind: 'reps_weight', increment: 5, primary: [{ muscle: 'upper_back', share: 1 }] },
+    squat: { equipment: 'Barbell', kind: 'reps_weight', increment: 5, primary: [{ muscle: 'quads', share: 1 }] },
+    curl: { equipment: 'Barbell', kind: 'reps_weight', increment: 2.5, primary: [{ muscle: 'biceps', share: 1 }] },
   },
   exerciseNames: { bench: 'Bench Press', row: 'Barbell Row', squat: 'Back Squat', curl: 'Barbell Curl' },
   /* Every field here matters, and the reason is worth recording: the

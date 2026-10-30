@@ -56,7 +56,7 @@ beforeAll(async () => {
 /** A session `back` days ago with the given sets. */
 const seed = (back: number, sets: string) => `
   (function(){
-    STATE.customLib.bench = { equipment:'Barbell', kind:'reps_weight', incrementLb:5 };
+    STATE.customLib.bench = { equipment:'Barbell', kind:'reps_weight', increment:5 };
     STATE.exerciseNames.bench = 'Bench Press';
     var d = new Date(Date.now() - ${back} * 86400000);
     var date = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0')

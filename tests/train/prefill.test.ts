@@ -63,7 +63,7 @@ beforeAll(async () => {
 /** Prior sessions at a flat weight, then a fresh empty session today. */
 const reset = (kg = 315, priorWeeks = 2) => `
   (function(){
-    STATE.customLib.squat = { equipment:'Barbell', kind:'reps_weight', incrementLb:5 };
+    STATE.customLib.squat = { equipment:'Barbell', kind:'reps_weight', increment:5 };
     STATE.exerciseNames.squat = 'Back Squat';
     STATE.history.squat = [];
     for (var i = 0; i < ${priorWeeks}; i++) {

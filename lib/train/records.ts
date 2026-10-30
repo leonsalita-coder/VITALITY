@@ -15,6 +15,7 @@
 import { readableEntries,
   DEFAULT_SET_KIND,
   isWorkingSet,
+  normalizeHistoryUnit,
   setKind,
   setWeight,
   topWorkingMetres,
@@ -24,6 +25,7 @@ import { readableEntries,
   workingSets,
   type HistoryEntry,
   type SetKind,
+  type WeightUnit,
 } from './sets'
 
 /**
@@ -73,10 +75,21 @@ function eligible(entry: HistoryEntry, opts: BestOptions): boolean {
   return true
 }
 
-/** Best estimated 1RM on record, from working sets inside the rep cap. */
-export function bestE1RM(history: HistoryEntry[], opts: BestOptions = {}): E1RMRecord | null {
+/**
+ * Best estimated 1RM on record, from working sets inside the rep cap.
+ *
+ * Normalizes to `unit` first — the same reconciliation suggestTarget does
+ * — so a row logged in a different unit (a legacy lb row, or a genuine
+ * disagreement between two real sessions) is converted before its
+ * magnitude is ever compared, rather than read raw.
+ */
+export function bestE1RM(
+  history: HistoryEntry[],
+  opts: BestOptions = {},
+  unit: WeightUnit = 'lb',
+): E1RMRecord | null {
   let best: E1RMRecord | null = null
-  for (const entry of readableEntries(history)) {
+  for (const entry of readableEntries(normalizeHistoryUnit(history, unit))) {
     if (!eligible(entry, opts)) continue
     for (const set of workingSets(entry)) {
       // e1RM is a reps_weight idea; assistance is not load
@@ -165,7 +178,7 @@ export interface PRResult {
   /** The candidate's estimated 1RM, when the kind supports one. */
   e1rm: number | null
   /** Which unit the record is in, so it can be reported honestly. */
-  unit: 'lb' | 's' | 'm' | 'reps' | null
+  unit: WeightUnit | 's' | 'm' | 'reps' | null
 }
 
 const NO_PR: PRResult = { kind: null, scope: null, e1rm: null, unit: null }
@@ -221,6 +234,7 @@ export function classifyPR(
   history: HistoryEntry[],
   candidate: PRCandidate,
   now: number,
+  unit: WeightUnit = 'lb',
 ): PRResult {
   if (!isWorkingSet(candidate)) return NO_PR
 
@@ -228,7 +242,9 @@ export function classifyPR(
   const base: BestOptions = { excludeDate: today }
   const kind = candidate.kind || DEFAULT_SET_KIND
 
-  /* Kinds with no load have no estimated 1RM — only their own unit. */
+  /* Kinds with no load have no estimated 1RM — only their own unit.
+     Nothing here compares a weight magnitude, so none of it needs the
+     unit normalization below. */
   if (kind === 'time') {
     const best = bestBy(history, topWorkingSeconds, base)
     const value = candidate.seconds || 0
@@ -248,12 +264,19 @@ export function classifyPR(
     return NO_PR
   }
 
+  /* From here, every comparison is a weight magnitude, so the history is
+     normalized once, to the SAME unit the candidate's own weight is
+     already in — the candidate is never converted, only the rows it is
+     measured against. A row already in `unit` passes through unchanged;
+     an unmarked or disagreeing one is converted, never compared raw. */
+  const agreeing = normalizeHistoryUnit(history, unit)
+
   /* Assisted work: the record is the least help ever needed. */
   if (candidate.assisted) {
-    const best = leastAssistance(history, base)
+    const best = leastAssistance(agreeing, base)
     const value = candidate.weight || 0
     if (best != null && value < best) {
-      return { kind: 'assist', scope: 'all-time', e1rm: null, unit: 'lb' }
+      return { kind: 'assist', scope: 'all-time', e1rm: null, unit }
     }
     return NO_PR
   }
@@ -266,30 +289,30 @@ export function classifyPR(
      report on the weight or rep PR that replaces it, and no second door
      through the rolling twelve-month record. */
   const value = candidate.e1rmValid === false ? null : epley1RM(weight, reps)
-  const allTime = bestE1RM(history, base)
+  const allTime = bestE1RM(agreeing, base, unit)
 
   if (value != null && allTime) {
-    if (value > allTime.value) return { kind: 'e1rm', scope: 'all-time', e1rm: value, unit: 'lb' }
-    const recent = bestE1RM(history, rolling)
+    if (value > allTime.value) return { kind: 'e1rm', scope: 'all-time', e1rm: value, unit }
+    const recent = bestE1RM(agreeing, rolling, unit)
     // a record can be gone from the last twelve months even when the
     // all-time number is out of reach — that one is still worth marking
     if (recent && value > recent.value) {
-      return { kind: 'e1rm', scope: '12-month', e1rm: value, unit: 'lb' }
+      return { kind: 'e1rm', scope: '12-month', e1rm: value, unit }
     }
   }
 
-  const heaviest = bestBy(history, topWorkingWeight, base)
+  const heaviest = bestBy(agreeing, topWorkingWeight, base)
   if (heaviest <= 0) return { ...NO_PR, e1rm: value }
 
-  if (weight > heaviest) return { kind: 'weight', scope: 'all-time', e1rm: value, unit: 'lb' }
+  if (weight > heaviest) return { kind: 'weight', scope: 'all-time', e1rm: value, unit }
 
-  const repsHere = bestRepsAtWeight(history, weight, base)
+  const repsHere = bestRepsAtWeight(agreeing, weight, base)
   if (repsHere > 0 && reps > repsHere) {
     return { kind: 'reps', scope: 'all-time', e1rm: value, unit: 'reps' }
   }
   // lifts worked above the rep cap never produce an e1RM, so their only
   // available record is raw reps
-  if (value == null && reps > bestRepsAnywhere(history, base)) {
+  if (value == null && reps > bestRepsAnywhere(agreeing, base)) {
     return { kind: 'reps', scope: 'all-time', e1rm: null, unit: 'reps' }
   }
 
@@ -304,17 +327,20 @@ export function classifyPR(
 export function nearMissCue(
   history: HistoryEntry[],
   prefill: { weight: number; reps: number },
-  incrementLb: number,
+  increment: number,
   now: number,
-  unit: 'lb' | 'kg' = 'lb',
+  unit: WeightUnit = 'lb',
 ): string | null {
   const value = epley1RM(prefill.weight, prefill.reps)
   if (value == null) return null
-  const best = bestE1RM(history, { excludeDate: dateKey(now) })
+  /* prefill is already in `unit` — the shell builds it from a suggestion
+     that reads rows which already agree — so only the history needs
+     normalizing before the two are compared. */
+  const best = bestE1RM(history, { excludeDate: dateKey(now) }, unit)
   if (!best) return null
   const deficit = best.value - value
   if (deficit <= 0) return null
-  const window = Math.max(incrementLb, 0)
+  const window = Math.max(increment, 0)
   if (deficit > window) return null
   return `${Math.round(deficit * 10) / 10} ${unit} under your best`
 }

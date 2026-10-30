@@ -55,7 +55,7 @@ const supersetB = (back: number, weight: number) => {
   }
 }
 
-const lift = { reps: 5, sets: 3, incrementLb: 5 }
+const lift = { reps: 5, sets: 3, increment: 5 }
 
 describe('progression reads each lift, not the group', () => {
   const weeks = [21, 14, 7, 0]

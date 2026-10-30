@@ -103,8 +103,8 @@ describe('STATE.unit = kg reaches every suggestion sentence', () => {
     const [d1, d2] = JSON.parse(String(dates))
     run(`(function(){
       STATE.history.squat = [
-        { date:'${d2}', kg:90, sets:[{w:90,r:1}] },
-        { date:'${d1}', kg:65, sets:[{w:65,r:8},{w:65,r:8},{w:65,r:8}] },
+        { date:'${d2}', kg:85, unit:'kg', sets:[{w:85,r:1}] },
+        { date:'${d1}', kg:65, unit:'kg', sets:[{w:65,r:8},{w:65,r:8},{w:65,r:8}] },
       ];
       STATE.finishedDates = ['${d2}','${d1}'];
       var s=curSession(); s.ex=[];
@@ -112,8 +112,7 @@ describe('STATE.unit = kg reaches every suggestion sentence', () => {
         pinned:false,collapsed:false,deload:false,note:'', log:[null,null,null]});
       render(); return true; })()`)
     const near = run(`(function(){ var el=document.querySelector('.pillNear'); return el ? el.textContent : null; })()`)
-    expect(near).not.toBeNull()
-    expect(near).toMatch(/\bkg\b/)
+    expect(near).toBe('2.7 kg under your best')
     expect(near).not.toMatch(/\blb\b/)
   }, 60_000)
 })

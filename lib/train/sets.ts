@@ -304,6 +304,11 @@ export function* readableEntries(
  */
 export function normalizeHistoryUnit(entries: HistoryEntry[], target: WeightUnit): HistoryEntry[] {
   return (entries || []).map((entry) => {
+    /* Not this function's hole to refuse — readableEntries does that,
+       and a caller normalizing before handing off to it (classifyPR,
+       bestE1RM) must still see every hole it would otherwise have
+       seen. */
+    if (!entry || typeof entry !== 'object') return entry
     const from = entry.unit || 'lb'
     if (from === target) return entry.unit ? entry : { ...entry, unit: target }
     return {

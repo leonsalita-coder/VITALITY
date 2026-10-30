@@ -55,7 +55,7 @@ const seed = (n: number, step: number) => `
   (function(){
     STATE.history.back_squat = [];
     STATE.parameterResets = [];
-    delete STATE.customLib.back_squat.incrementLb;
+    delete STATE.customLib.back_squat.increment;
     for (var i = 0; i < ${n}; i++) {
       var d = new Date(Date.now() - (${n} - 1 - i) * 7 * 86400000);
       var date = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0')
@@ -114,10 +114,50 @@ describe('an explicit increment always wins', () => {
     const got = run(`
       (function(){
         ${seed(12, 10)};
-        STATE.customLib.back_squat.incrementLb = 2.5;
+        STATE.customLib.back_squat.increment = 2.5;
         return incrementFor(curSession().ex[0]);
       })()`)
     expect(got).toBe(2.5)
+  })
+})
+
+/**
+ * THE RENAME'S PERSISTED HALF.
+ *
+ * incrementLb -> increment is not just a type change: STATE.customLib is
+ * saved and reloaded, so an athlete who set a custom increment before this
+ * rename has it sitting on disk under the old key. Without a migration,
+ * incrementFor (now reading `increment`) would see nothing there and
+ * silently fall back to the fitted/default value — a custom increment
+ * disappearing is exactly the kind of regression a boundary rename causes
+ * when the two sides of it stop agreeing on a name.
+ */
+describe('a pre-rename customLib entry is migrated, not dropped', () => {
+  it('moves a persisted incrementLb onto increment at boot', async () => {
+    const dom = new JSDOM(readFileSync('public/tiles/train.html', 'utf8'), {
+      url: 'https://train.test/', runScripts: 'dangerously', pretendToBeVisual: true,
+      beforeParse(w: any) {
+        w.Vitality = {
+          load: async () => ({
+            ...state(),
+            customLib: { back_squat: { equipment: 'barbell', kind: 'reps_weight', incrementLb: 7 } },
+          }),
+          save: () => {},
+          read: async () => { throw new Error('no vitals') },
+          classify: async () => { throw new Error('no_key') },
+          getInsight: async () => { throw new Error('no_key') },
+          generateWorkout: async () => { throw new Error('no_key') },
+        }
+        w.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })
+        const noop = new Proxy({}, { get: () => () => noop })
+        w.HTMLCanvasElement.prototype.getContext = () => noop
+      },
+    })
+    await new Promise((r) => setTimeout(r, 700))
+    const migratedRun = (expr: string) => dom.window.eval(expr)
+    expect(migratedRun('STATE.customLib.back_squat.increment')).toBe(7)
+    expect(migratedRun('STATE.customLib.back_squat.incrementLb')).toBeUndefined()
+    expect(migratedRun('incrementFor(curSession().ex[0])')).toBe(7)
   })
 })
 

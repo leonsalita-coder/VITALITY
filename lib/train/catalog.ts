@@ -43,7 +43,22 @@ export interface CatalogExercise {
   /** e1RM is only meaningful on a loaded movement worked in low reps. */
   e1rmValid: boolean
   loading: LoadingStyle
-  incrementLb: number
+  /** The lb step this movement adds, authored (see bar()'s default). */
+  increment: number
+  /**
+   * The kg step, when it is a genuine decision rather than a restatement.
+   *
+   * Absent on purpose for most entries: stepFor's own per-loading kg table
+   * (progression.ts) already gives the right answer for a plain barbell,
+   * dumbbell, or stack default, and an lb value that just restates ITS
+   * OWN loading's default carries no information to convert — only an
+   * entry whose lb value deliberately overrides the default needs its own
+   * authored kg answer. Never computed from `increment`: a converted 5 lb
+   * dumbbell jump is 2.27 kg, which rounds to 2.5 — the barbell number,
+   * not the real 2 kg dumbbell-rack convention. See catalog.test.ts for
+   * which entries this is set on and why.
+   */
+  incrementKg?: number
   primary: MuscleContribution[]
   secondary: MuscleContribution[]
   /**
@@ -60,7 +75,7 @@ const m = (muscle: string, share: number) => ({ muscle, share }) as MuscleContri
 const bar = (o: Partial<CatalogExercise>): CatalogExercise => ({
   id: '', name: '', aliases: [], pattern: 'squat', equipment: 'barbell',
   unilateral: false, defaultSetKind: 'reps_weight', e1rmValid: true,
-  loading: 'barbell', incrementLb: 5, primary: [], secondary: [],
+  loading: 'barbell', increment: 5, primary: [], secondary: [],
   ...o,
 } as CatalogExercise)
 
@@ -74,7 +89,7 @@ export const CATALOG: CatalogExercise[] = [
     pattern: 'squat', equipment: 'dumbbell', loading: 'dumbbell', e1rmValid: false,
     primary: [m('quads', 0.6), m('glutes', 0.3), m('abs', 0.1)] }),
   bar({ id: 'leg_press', name: 'Leg Press', aliases: ['machine leg press'],
-    pattern: 'squat', equipment: 'machine', loading: 'stack', incrementLb: 10,
+    pattern: 'squat', equipment: 'machine', loading: 'stack', increment: 10,
     primary: [m('quads', 0.65), m('glutes', 0.3), m('hamstrings', 0.05)] }),
 
   // ── hinge ─────────────────────────────────────────────────────────
@@ -83,13 +98,13 @@ export const CATALOG: CatalogExercise[] = [
   bar({ id: 'romanian_deadlift', name: 'Romanian Deadlift', aliases: ['rdl', 'romanian dl', 'stiff leg deadlift', 'sldl'],
     pattern: 'hinge', primary: [m('hamstrings', 0.55), m('glutes', 0.3), m('lower_back', 0.15)] }),
   bar({ id: 'hip_thrust', name: 'Hip Thrust', aliases: ['barbell hip thrust', 'glute bridge'],
-    pattern: 'hinge', incrementLb: 10, primary: [m('glutes', 0.75), m('hamstrings', 0.25)] }),
+    pattern: 'hinge', increment: 10, incrementKg: 5, primary: [m('glutes', 0.75), m('hamstrings', 0.25)] }),
   bar({ id: 'back_extension', name: 'Back Extension', aliases: ['hyperextension', '45 degree back extension'],
     pattern: 'hinge', equipment: 'bodyweight', loading: 'free', defaultSetKind: 'bodyweight',
-    e1rmValid: false, incrementLb: 2.5, primary: [m('lower_back', 0.5), m('glutes', 0.3), m('hamstrings', 0.2)], bodyweightFactor: 0.45 }),
+    e1rmValid: false, increment: 2.5, primary: [m('lower_back', 0.5), m('glutes', 0.3), m('hamstrings', 0.2)], bodyweightFactor: 0.45 }),
   bar({ id: 'kettlebell_swing', name: 'Kettlebell Swing', aliases: ['kb swing', 'swing'],
-    pattern: 'hinge', equipment: 'kettlebell', loading: 'free', e1rmValid: false, incrementLb: 8,
-    primary: [m('glutes', 0.5), m('hamstrings', 0.3), m('lower_back', 0.2)] }),
+    pattern: 'hinge', equipment: 'kettlebell', loading: 'free', e1rmValid: false, increment: 8,
+    incrementKg: 4, primary: [m('glutes', 0.5), m('hamstrings', 0.3), m('lower_back', 0.2)] }),
 
   // ── lunge / unilateral ────────────────────────────────────────────
   bar({ id: 'walking_lunge', name: 'Walking Lunge', aliases: ['lunge', 'lunges', 'db lunge'],
@@ -112,7 +127,7 @@ export const CATALOG: CatalogExercise[] = [
     primary: [m('chest', 0.68), m('triceps', 0.16), m('front_delts', 0.16)] }),
   bar({ id: 'push_up', name: 'Push-Up', aliases: ['pushup', 'push ups', 'pressup'],
     pattern: 'horizontal_push', equipment: 'bodyweight', loading: 'free',
-    defaultSetKind: 'bodyweight', e1rmValid: false, incrementLb: 2.5,
+    defaultSetKind: 'bodyweight', e1rmValid: false, increment: 2.5,
     primary: [m('chest', 0.65), m('triceps', 0.2), m('front_delts', 0.15)], bodyweightFactor: 0.65 }),
   bar({ id: 'chest_fly', name: 'Chest Fly', aliases: ['fly', 'flye', 'pec deck', 'cable fly', 'db fly'],
     pattern: 'isolation', equipment: 'cable', loading: 'stack', e1rmValid: false,
@@ -129,20 +144,20 @@ export const CATALOG: CatalogExercise[] = [
     primary: [m('side_delts', 0.85), m('traps', 0.15)] }),
   bar({ id: 'dip', name: 'Dip', aliases: ['dips', 'parallel bar dip', 'chest dip', 'tricep dip'],
     pattern: 'vertical_push', equipment: 'bodyweight', loading: 'free',
-    defaultSetKind: 'bodyweight', e1rmValid: false, incrementLb: 2.5,
+    defaultSetKind: 'bodyweight', e1rmValid: false, increment: 2.5,
     primary: [m('chest', 0.45), m('triceps', 0.4), m('front_delts', 0.15)], bodyweightFactor: 1.0 }),
 
   // ── vertical pull ─────────────────────────────────────────────────
   bar({ id: 'pull_up', name: 'Pull-Up', aliases: ['pullup', 'pull ups', 'pullups'],
     pattern: 'vertical_pull', equipment: 'bodyweight', loading: 'free',
-    defaultSetKind: 'bodyweight', e1rmValid: false, incrementLb: 2.5,
+    defaultSetKind: 'bodyweight', e1rmValid: false, increment: 2.5,
     primary: [m('lats', 0.6), m('upper_back', 0.2), m('biceps', 0.2)], bodyweightFactor: 1.0 }),
   bar({ id: 'chin_up', name: 'Chin-Up', aliases: ['chinup', 'chin ups', 'chinups'],
     pattern: 'vertical_pull', equipment: 'bodyweight', loading: 'free',
-    defaultSetKind: 'bodyweight', e1rmValid: false, incrementLb: 2.5,
+    defaultSetKind: 'bodyweight', e1rmValid: false, increment: 2.5,
     primary: [m('lats', 0.5), m('biceps', 0.35), m('upper_back', 0.15)], bodyweightFactor: 1.0 }),
   bar({ id: 'lat_pulldown', name: 'Lat Pulldown', aliases: ['pulldown', 'lat pull down', 'cable pulldown'],
-    pattern: 'vertical_pull', equipment: 'machine', loading: 'stack', incrementLb: 10,
+    pattern: 'vertical_pull', equipment: 'machine', loading: 'stack', increment: 10,
     primary: [m('lats', 0.6), m('upper_back', 0.2), m('biceps', 0.2)] }),
 
   // ── horizontal pull ───────────────────────────────────────────────
@@ -152,10 +167,10 @@ export const CATALOG: CatalogExercise[] = [
     pattern: 'horizontal_pull', equipment: 'dumbbell', loading: 'dumbbell', unilateral: true,
     primary: [m('lats', 0.45), m('upper_back', 0.3), m('biceps', 0.25)] }),
   bar({ id: 'seated_cable_row', name: 'Seated Cable Row', aliases: ['cable row', 'seated row'],
-    pattern: 'horizontal_pull', equipment: 'cable', loading: 'stack', incrementLb: 10,
+    pattern: 'horizontal_pull', equipment: 'cable', loading: 'stack', increment: 10,
     primary: [m('upper_back', 0.45), m('lats', 0.3), m('biceps', 0.25)] }),
   bar({ id: 'face_pull', name: 'Face Pull', aliases: ['cable face pull', 'facepull'],
-    pattern: 'horizontal_pull', equipment: 'cable', loading: 'stack', e1rmValid: false, incrementLb: 5,
+    pattern: 'horizontal_pull', equipment: 'cable', loading: 'stack', e1rmValid: false, increment: 5, incrementKg: 2.5,
     primary: [m('rear_delts', 0.5), m('upper_back', 0.3), m('traps', 0.2)] }),
 
   // ── arms ──────────────────────────────────────────────────────────
@@ -168,50 +183,50 @@ export const CATALOG: CatalogExercise[] = [
     pattern: 'isolation', equipment: 'dumbbell', loading: 'dumbbell', e1rmValid: false,
     primary: [m('biceps', 0.6), m('forearms', 0.4)] }),
   bar({ id: 'tricep_pushdown', name: 'Tricep Pushdown', aliases: ['pushdown', 'cable pushdown', 'rope pushdown', 'tricep extension'],
-    pattern: 'isolation', equipment: 'cable', loading: 'stack', e1rmValid: false, incrementLb: 5,
+    pattern: 'isolation', equipment: 'cable', loading: 'stack', e1rmValid: false, increment: 5, incrementKg: 2.5,
     primary: [m('triceps', 1)] }),
   bar({ id: 'skullcrusher', name: 'Skullcrusher', aliases: ['lying tricep extension', 'skull crusher'],
     pattern: 'isolation', e1rmValid: false, primary: [m('triceps', 1)] }),
 
   // ── legs, isolation ───────────────────────────────────────────────
   bar({ id: 'leg_curl', name: 'Leg Curl', aliases: ['hamstring curl', 'lying leg curl', 'seated leg curl'],
-    pattern: 'isolation', equipment: 'machine', loading: 'stack', e1rmValid: false, incrementLb: 10,
+    pattern: 'isolation', equipment: 'machine', loading: 'stack', e1rmValid: false, increment: 10,
     primary: [m('hamstrings', 0.9), m('calves', 0.1)] }),
   bar({ id: 'leg_extension', name: 'Leg Extension', aliases: ['quad extension', 'knee extension'],
-    pattern: 'isolation', equipment: 'machine', loading: 'stack', e1rmValid: false, incrementLb: 10,
+    pattern: 'isolation', equipment: 'machine', loading: 'stack', e1rmValid: false, increment: 10,
     primary: [m('quads', 1)] }),
   bar({ id: 'calf_raise', name: 'Calf Raise', aliases: ['standing calf raise', 'seated calf raise', 'calf raises'],
-    pattern: 'isolation', equipment: 'machine', loading: 'stack', e1rmValid: false, incrementLb: 10,
+    pattern: 'isolation', equipment: 'machine', loading: 'stack', e1rmValid: false, increment: 10,
     primary: [m('calves', 1)] }),
 
   // ── core ──────────────────────────────────────────────────────────
   bar({ id: 'plank', name: 'Plank', aliases: ['front plank', 'planks'],
     pattern: 'core', equipment: 'bodyweight', loading: 'free', defaultSetKind: 'time',
-    e1rmValid: false, incrementLb: 2.5, primary: [m('abs', 0.7), m('obliques', 0.3)] }),
+    e1rmValid: false, increment: 2.5, primary: [m('abs', 0.7), m('obliques', 0.3)] }),
   bar({ id: 'side_plank', name: 'Side Plank', aliases: ['side planks'],
     pattern: 'core', equipment: 'bodyweight', loading: 'free', defaultSetKind: 'time',
-    unilateral: true, e1rmValid: false, incrementLb: 2.5, primary: [m('obliques', 0.75), m('abs', 0.25)] }),
+    unilateral: true, e1rmValid: false, increment: 2.5, primary: [m('obliques', 0.75), m('abs', 0.25)] }),
   bar({ id: 'hanging_leg_raise', name: 'Hanging Leg Raise', aliases: ['leg raise', 'hanging knee raise', 'leg raises'],
     pattern: 'core', equipment: 'bodyweight', loading: 'free', defaultSetKind: 'bodyweight',
-    e1rmValid: false, incrementLb: 2.5, primary: [m('abs', 0.7), m('obliques', 0.15), m('forearms', 0.15)], bodyweightFactor: 0.4 }),
+    e1rmValid: false, increment: 2.5, primary: [m('abs', 0.7), m('obliques', 0.15), m('forearms', 0.15)], bodyweightFactor: 0.4 }),
   bar({ id: 'cable_woodchop', name: 'Cable Woodchop', aliases: ['woodchop', 'wood chop', 'cable chop'],
-    pattern: 'rotation', equipment: 'cable', loading: 'stack', unilateral: true, e1rmValid: false, incrementLb: 5,
+    pattern: 'rotation', equipment: 'cable', loading: 'stack', unilateral: true, e1rmValid: false, increment: 5, incrementKg: 2.5,
     primary: [m('obliques', 0.7), m('abs', 0.3)] }),
 
   // ── explosiveness: what taekwondo and soccer actually need ────────
   bar({ id: 'box_jump', name: 'Box Jump', aliases: ['box jumps', 'jump box'],
     pattern: 'jump', equipment: 'bodyweight', loading: 'free', defaultSetKind: 'bodyweight',
-    e1rmValid: false, incrementLb: 2.5, primary: [m('quads', 0.45), m('glutes', 0.4), m('calves', 0.15)], bodyweightFactor: 1.0 }),
+    e1rmValid: false, increment: 2.5, primary: [m('quads', 0.45), m('glutes', 0.4), m('calves', 0.15)], bodyweightFactor: 1.0 }),
   bar({ id: 'broad_jump', name: 'Broad Jump', aliases: ['standing broad jump', 'long jump'],
     pattern: 'jump', equipment: 'bodyweight', loading: 'free', defaultSetKind: 'distance',
-    e1rmValid: false, incrementLb: 2.5, primary: [m('glutes', 0.4), m('quads', 0.35), m('hamstrings', 0.25)] }),
+    e1rmValid: false, increment: 2.5, primary: [m('glutes', 0.4), m('quads', 0.35), m('hamstrings', 0.25)] }),
   bar({ id: 'sprint', name: 'Sprint', aliases: ['sprints', 'shuttle run', 'shuttles', 'run'],
     pattern: 'sprint', equipment: 'bodyweight', loading: 'free', defaultSetKind: 'time_distance',
-    e1rmValid: false, incrementLb: 2.5,
+    e1rmValid: false, increment: 2.5,
     primary: [m('hamstrings', 0.3), m('quads', 0.25), m('glutes', 0.25), m('calves', 0.2)] }),
   bar({ id: 'sled_push', name: 'Sled Push', aliases: ['prowler push', 'sled'],
     pattern: 'sprint', equipment: 'sled', loading: 'free', defaultSetKind: 'distance',
-    e1rmValid: false, incrementLb: 10,
+    e1rmValid: false, increment: 10,
     primary: [m('quads', 0.4), m('glutes', 0.3), m('calves', 0.2), m('abs', 0.1)] }),
   bar({ id: 'farmer_carry', name: "Farmer's Carry", aliases: ['farmers walk', 'farmer walk', 'loaded carry', 'farmers carry'],
     pattern: 'carry', equipment: 'dumbbell', loading: 'dumbbell', defaultSetKind: 'distance',

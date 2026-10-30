@@ -184,6 +184,18 @@ describe('normalizeHistoryUnit', () => {
     expect(row.unit).toBe('kg')
     expect(row.kg).toBeCloseTo(100, 0)
   })
+
+  it('passes a hole through untouched, rather than throwing', () => {
+    /* callers normalize BEFORE handing off to readableEntries (records.ts
+       does exactly this), so a null or malformed row must survive this
+       pass unexamined and be refused downstream, same as always — this
+       function has no calendar to refuse it by. */
+    const rows = [null, { date: '2026-09-19', kg: 225, unit: 'lb' as const }] as never
+    expect(() => normalizeHistoryUnit(rows, 'kg')).not.toThrow()
+    const [hole, row] = normalizeHistoryUnit(rows, 'kg')
+    expect(hole).toBeNull()
+    expect(row.unit).toBe('kg')
+  })
 })
 
 describe('historyUnitsAgree', () => {

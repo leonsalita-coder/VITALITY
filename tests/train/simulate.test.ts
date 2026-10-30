@@ -37,7 +37,7 @@ const scenario = (over: Partial<Scenario> = {}): Scenario => ({
   weeks: 8,
   sessionsPerWeek: 3,
   setsPerSession: 3,
-  exercise: { id: 'bench', reps: 5, sets: 3, incrementLb: 5, muscles: ['chest'] },
+  exercise: { id: 'bench', reps: 5, sets: 3, increment: 5, muscles: ['chest'] },
   ...over,
 })
 
@@ -56,7 +56,7 @@ describe('it runs the real engine, not a copy', () => {
     const source = readFileSync('lib/train/simulate.ts', 'utf8')
     /* No arithmetic on increments here — if the projection wants to know
        what the next weight is, it has to ask. */
-    expect(source).not.toMatch(/incrementLb\s*\*/)
+    expect(source).not.toMatch(/increment\s*\*/)
     expect(source).not.toMatch(/\+\s*increment/)
   })
 })

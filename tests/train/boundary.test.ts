@@ -186,7 +186,7 @@ describe('values the tile holds arrive at the engine', () => {
   const liftWithEverything = `
     STATE.customLib.probe = {
       equipment:'Machine', kind:'time', perSide:true, assisted:true,
-      repRange:[7,11], incrementLb:7, incrementSeconds:15, incrementMetres:25,
+      repRange:[7,11], increment:7, incrementSeconds:15, incrementMetres:25,
     };
     STATE.exerciseNames.probe = 'probe';
     STATE.deloadExclusions = [{ from:'2026-01-01', to:'2026-01-09' }];
@@ -218,7 +218,7 @@ describe('values the tile holds arrive at the engine', () => {
 
   it('hands progression every stored increment', () => {
     const arg = build('progressionInputFor(ex, prescription(ex))')
-    expect(arg.incrementLb).toBe(7)
+    expect(arg.increment).toBe(7)
     expect(arg.incrementSeconds).toBe(15)
     expect(arg.incrementMetres).toBe(25)
   })
@@ -234,7 +234,7 @@ describe('values the tile holds arrive at the engine', () => {
    */
   it('leaves NO field undefined that the tile had a value for', () => {
     const arg = build('progressionInputFor(ex, prescription(ex))')
-    const severed = ['kind', 'assisted', 'repRange', 'loading', 'incrementLb',
+    const severed = ['kind', 'assisted', 'repRange', 'loading', 'increment',
                      'incrementSeconds', 'incrementMetres', 'deload', 'reps', 'sets', 'kg', 'lastKg']
       .filter((f) => arg[f] === undefined || arg[f] === null)
     expect(severed).toEqual([])
