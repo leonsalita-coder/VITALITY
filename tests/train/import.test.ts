@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseCsv, detectSource, importCsv, LB_PER_KG } from '../../lib/train/import'
+import { parseCsv, detectSource, importCsv } from '../../lib/train/import'
 
 /** A real-shaped Hevy export: kilograms, warm-up rows, a timed hold. */
 const HEVY = [
@@ -71,10 +71,11 @@ describe('a Hevy export', () => {
     expect(out.report.to).toBe('2026-09-16')
   })
 
-  it('converts kilograms to pounds at the boundary', () => {
+  it('tags every row kg, unconverted — Hevy always exports kilograms', () => {
     const bench = out.entries.find((e) => e.exerciseId === 'bench_press')!
     const working = bench.sets.find((s) => !s.warmup)!
-    expect(working.w).toBeCloseTo(84 * LB_PER_KG, 1)
+    expect(working.w).toBe(84)
+    expect(bench.unit).toBe('kg')
   })
 
   it('keeps warm-ups flagged rather than counted as work', () => {
@@ -85,7 +86,14 @@ describe('a Hevy export', () => {
 
   it('records the top WORKING weight on the entry', () => {
     const bench = out.entries.find((e) => e.exerciseId === 'bench_press')!
-    expect(bench.kg).toBeCloseTo(84 * LB_PER_KG, 1)
+    expect(bench.kg).toBe(84)
+  })
+
+  it('ignores strongUnit entirely — Hevy is kg no matter what is passed', () => {
+    const withOpt = importCsv(HEVY, { strongUnit: 'lb' })
+    const bench = withOpt.entries.find((e) => e.exerciseId === 'bench_press')!
+    expect(bench.unit).toBe('kg')
+    expect(bench.kg).toBe(84)
   })
 
   it('carries RPE through', () => {
@@ -115,12 +123,14 @@ describe('a Strong export', () => {
   it('reads pounds as pounds by default', () => {
     const squat = out.entries.find((e) => e.exerciseId === 'back_squat')!
     expect(squat.sets[0].w).toBe(225)
+    expect(squat.unit).toBe('lb')
   })
 
-  it('converts when the export was in kilograms', () => {
+  it('tags kg, unconverted, when the athlete says the export was in kilograms', () => {
     const kg = importCsv(STRONG, { strongUnit: 'kg' })
     const squat = kg.entries.find((e) => e.exerciseId === 'back_squat')!
-    expect(squat.sets[0].w).toBeCloseTo(225 * LB_PER_KG, 1)
+    expect(squat.sets[0].w).toBe(225)
+    expect(squat.unit).toBe('kg')
   })
 
   it('resolves a name with a comma in it', () => {
@@ -397,7 +407,7 @@ describe('the weight that becomes the session weight', () => {
       'Day,2026-09-14 18:02:00,2026-09-14 19:00:00,Bench Press,1,normal,80,5,,,',
     ].join('\n')
     const e = importCsv(csv).entries[0]
-    expect(e.kg).toBe(Math.round(80 * LB_PER_KG * 100) / 100)
+    expect(e.kg).toBe(80)
   })
 
   it('takes the heaviest of several working sets', () => {
@@ -407,7 +417,7 @@ describe('the weight that becomes the session weight', () => {
       'Day,2026-09-14 18:02:00,2026-09-14 19:00:00,Bench Press,2,normal,90,3,,,',
       'Day,2026-09-14 18:02:00,2026-09-14 19:00:00,Bench Press,3,normal,70,8,,,',
     ].join('\n')
-    expect(importCsv(csv).entries[0].kg).toBe(Math.round(90 * LB_PER_KG * 100) / 100)
+    expect(importCsv(csv).entries[0].kg).toBe(90)
   })
 
   it('leaves the session weight at zero when every set was a warm-up', () => {

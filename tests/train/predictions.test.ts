@@ -147,7 +147,7 @@ describe('the damping reaches progression', () => {
   const clean = [21, 14, 7].map((b) => ({
     date: day(b), kg: 200, sets: [{ w: 200, r: 5 }, { w: 200, r: 5 }],
   }))
-  const lift = { reps: 5, sets: 2, incrementLb: 10 }
+  const lift = { reps: 5, sets: 2, increment: 10 }
   /* An easy last session buys a DOUBLE jump, which is the thing a poor
      record should refuse. Every working set at RPE 6. */
   const easy = clean.map((e) => ({ ...e, sets: e.sets.map((s) => ({ ...s, rpe: 6 })) }))

@@ -69,7 +69,7 @@ beforeAll(async () => {
 const reset = `
   (function(){
     STATE.history = {};
-    STATE.customLib.bench = { equipment:'Barbell', kind:'reps_weight', incrementLb:5 };
+    STATE.customLib.bench = { equipment:'Barbell', kind:'reps_weight', increment:5 };
     STATE.exerciseNames.bench = 'Bench Press';
     var ex = curSession().ex[0];
     ex.log = [null, null, null]; delete ex.ramp;

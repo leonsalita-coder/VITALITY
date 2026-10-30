@@ -68,7 +68,7 @@ beforeAll(async () => {
 const reset = (kg = 315) => `
   (function(){
     STATE.history = {};
-    STATE.customLib.squat = { equipment:'Barbell', kind:'reps_weight', incrementLb:5 };
+    STATE.customLib.squat = { equipment:'Barbell', kind:'reps_weight', increment:5 };
     STATE.exerciseNames.squat = 'Back Squat';
     var ex = curSession().ex[0];
     ex.log = [null, null, null]; ex.kg = ${kg}; ex.lastKg = ${kg};

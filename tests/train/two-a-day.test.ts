@@ -315,7 +315,7 @@ describe('squat in the morning, squat in the evening', () => {
   const localToday = () => { const d = new Date(); const p = (n: number) => String(n).padStart(2, '0')
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
 
-  const boot = async () => {
+  const boot = async (unit: 'lb' | 'kg' = 'lb') => {
     const { JSDOM } = await import('jsdom')
     const { readFileSync } = await import('node:fs')
     const today = localToday()
@@ -324,7 +324,7 @@ describe('squat in the morning, squat in the evening', () => {
       beforeParse(w: any) {
         w.Vitality = {
           load: async () => ({
-            unit: 'lb', submitted: false,
+            unit, submitted: false,
             session: { date: today, off: false, warmup: [], cooldown: [], startedAt: Date.now() - 3600000, ex: [] },
             history: {}, customLib: { squat: { equipment: 'Barbell', kind: 'reps_weight', primary: ['Quads'] } },
             exerciseNames: { squat: 'Squat' },
@@ -466,5 +466,45 @@ describe('squat in the morning, squat in the evening', () => {
     const sets = rows.reduce((n: number, r: any) => n + (r.sets || []).length, 0)
     expect(rows).toHaveLength(1)
     expect(sets).toBe(2)
+  }, 60_000)
+
+  /* THE UNIT-PER-ROW GUARANTEE. readableEntries' 'lb' default to a row
+     with no `unit` field is correct migration for history written before
+     this field existed, and ONLY correct for that — it would quietly
+     mislabel a kg session as pounds if a new write ever slipped through
+     without stamping one. The guarantee that can never happen lives here,
+     at the one function that writes a row, live or backdated: rollupFor
+     must stamp a real unit on every row it writes, so readableEntries'
+     default is never actually reached by anything newly written. */
+  it('stamps the unit on every newly written row — live session', async () => {
+    const { run, today } = await boot()
+    session(run, 2, 225)
+    const rows = JSON.parse(String(run(`JSON.stringify(STATE.history.squat || [])`)))
+      .filter((r: any) => r.date === today)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].unit).toBe('lb')
+  }, 60_000)
+
+  it('stamps the unit on every newly written row — backdated session', async () => {
+    const { run } = await boot()
+    const PAST = '2026-08-01'
+    run(`(function(){
+      var draft = { id:'squat', name:'Squat', kind:'reps_weight',
+        log:[{kg:225,reps:5}] };
+      rollupFor(draft, '${PAST}');
+      return true; })()`)
+    const rows = JSON.parse(String(run(`JSON.stringify(STATE.history.squat || [])`)))
+      .filter((r: any) => r.date === PAST)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].unit).toBe('lb')
+  }, 60_000)
+
+  it('stamps kg, not a hardcoded lb, for an athlete whose display unit is kg', async () => {
+    const { run, today } = await boot('kg')
+    session(run, 2, 100)
+    const rows = JSON.parse(String(run(`JSON.stringify(STATE.history.squat || [])`)))
+      .filter((r: any) => r.date === today)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].unit).toBe('kg')
   }, 60_000)
 })

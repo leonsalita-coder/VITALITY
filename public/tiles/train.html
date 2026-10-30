@@ -1376,6 +1376,7 @@ var TrainEngine = (() => {
     HIGH_RPE: () => HIGH_RPE,
     HYPOTHESES: () => HYPOTHESES,
     LAYOFF_DAYS: () => LAYOFF_DAYS,
+    LB_PER_KG: () => LB_PER_KG,
     LOAD_SPIKE: () => LOAD_SPIKE,
     LOW_RECOVERY: () => LOW_RECOVERY,
     MAX_LOG_ENTRIES: () => MAX_LOG_ENTRIES,
@@ -1790,6 +1791,7 @@ var TrainEngine = (() => {
   }
   function normalizeHistoryUnit(entries, target) {
     return (entries || []).map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
       const from = entry.unit || "lb";
       if (from === target) return entry.unit ? entry : { ...entry, unit: target };
       return {
@@ -1950,9 +1952,9 @@ var TrainEngine = (() => {
     if (opts.sinceDate && entry.date < opts.sinceDate) return false;
     return true;
   }
-  function bestE1RM(history, opts = {}) {
+  function bestE1RM(history, opts = {}, unit = "lb") {
     let best = null;
-    for (const entry of readableEntries(history)) {
+    for (const entry of readableEntries(normalizeHistoryUnit(history, unit))) {
       if (!eligible(entry, opts)) continue;
       for (const set of workingSets(entry)) {
         if (setKind(set) !== "reps_weight" || set.assisted) continue;
@@ -2014,7 +2016,7 @@ var TrainEngine = (() => {
     d.setDate(d.getDate() + delta);
     return dateKey(d.getTime());
   }
-  function classifyPR(history, candidate, now) {
+  function classifyPR(history, candidate, now, unit = "lb") {
     if (!isWorkingSet(candidate)) return NO_PR;
     const today = dateKey(now);
     const base = { excludeDate: today };
@@ -2037,11 +2039,12 @@ var TrainEngine = (() => {
       if (best > 0 && value2 > best) return { kind: "reps", scope: "all-time", e1rm: null, unit: "reps" };
       return NO_PR;
     }
+    const agreeing = normalizeHistoryUnit(history, unit);
     if (candidate.assisted) {
-      const best = leastAssistance(history, base);
+      const best = leastAssistance(agreeing, base);
       const value2 = candidate.weight || 0;
       if (best != null && value2 < best) {
-        return { kind: "assist", scope: "all-time", e1rm: null, unit: "lb" };
+        return { kind: "assist", scope: "all-time", e1rm: null, unit };
       }
       return NO_PR;
     }
@@ -2049,34 +2052,34 @@ var TrainEngine = (() => {
     const reps = candidate.reps || 0;
     const rolling = { excludeDate: today, sinceDate: shiftDays(now, -ROLLING_PR_DAYS) };
     const value = candidate.e1rmValid === false ? null : epley1RM(weight, reps);
-    const allTime = bestE1RM(history, base);
+    const allTime = bestE1RM(agreeing, base, unit);
     if (value != null && allTime) {
-      if (value > allTime.value) return { kind: "e1rm", scope: "all-time", e1rm: value, unit: "lb" };
-      const recent = bestE1RM(history, rolling);
+      if (value > allTime.value) return { kind: "e1rm", scope: "all-time", e1rm: value, unit };
+      const recent = bestE1RM(agreeing, rolling, unit);
       if (recent && value > recent.value) {
-        return { kind: "e1rm", scope: "12-month", e1rm: value, unit: "lb" };
+        return { kind: "e1rm", scope: "12-month", e1rm: value, unit };
       }
     }
-    const heaviest = bestBy(history, topWorkingWeight, base);
+    const heaviest = bestBy(agreeing, topWorkingWeight, base);
     if (heaviest <= 0) return { ...NO_PR, e1rm: value };
-    if (weight > heaviest) return { kind: "weight", scope: "all-time", e1rm: value, unit: "lb" };
-    const repsHere = bestRepsAtWeight(history, weight, base);
+    if (weight > heaviest) return { kind: "weight", scope: "all-time", e1rm: value, unit };
+    const repsHere = bestRepsAtWeight(agreeing, weight, base);
     if (repsHere > 0 && reps > repsHere) {
       return { kind: "reps", scope: "all-time", e1rm: value, unit: "reps" };
     }
-    if (value == null && reps > bestRepsAnywhere(history, base)) {
+    if (value == null && reps > bestRepsAnywhere(agreeing, base)) {
       return { kind: "reps", scope: "all-time", e1rm: null, unit: "reps" };
     }
     return { ...NO_PR, e1rm: value };
   }
-  function nearMissCue(history, prefill, incrementLb, now, unit = "lb") {
+  function nearMissCue(history, prefill, increment, now, unit = "lb") {
     const value = epley1RM(prefill.weight, prefill.reps);
     if (value == null) return null;
-    const best = bestE1RM(history, { excludeDate: dateKey(now) });
+    const best = bestE1RM(history, { excludeDate: dateKey(now) }, unit);
     if (!best) return null;
     const deficit = best.value - value;
     if (deficit <= 0) return null;
-    const window = Math.max(incrementLb, 0);
+    const window = Math.max(increment, 0);
     if (deficit > window) return null;
     return `${Math.round(deficit * 10) / 10} ${unit} under your best`;
   }
@@ -2188,7 +2191,7 @@ var TrainEngine = (() => {
     defaultSetKind: "reps_weight",
     e1rmValid: true,
     loading: "barbell",
-    incrementLb: 5,
+    increment: 5,
     primary: [],
     secondary: [],
     ...o
@@ -2226,7 +2229,7 @@ var TrainEngine = (() => {
       pattern: "squat",
       equipment: "machine",
       loading: "stack",
-      incrementLb: 10,
+      increment: 10,
       primary: [m("quads", 0.65), m("glutes", 0.3), m("hamstrings", 0.05)]
     }),
     // ── hinge ─────────────────────────────────────────────────────────
@@ -2249,7 +2252,8 @@ var TrainEngine = (() => {
       name: "Hip Thrust",
       aliases: ["barbell hip thrust", "glute bridge"],
       pattern: "hinge",
-      incrementLb: 10,
+      increment: 10,
+      incrementKg: 5,
       primary: [m("glutes", 0.75), m("hamstrings", 0.25)]
     }),
     bar({
@@ -2261,7 +2265,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "bodyweight",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("lower_back", 0.5), m("glutes", 0.3), m("hamstrings", 0.2)],
       bodyweightFactor: 0.45
     }),
@@ -2273,7 +2277,8 @@ var TrainEngine = (() => {
       equipment: "kettlebell",
       loading: "free",
       e1rmValid: false,
-      incrementLb: 8,
+      increment: 8,
+      incrementKg: 4,
       primary: [m("glutes", 0.5), m("hamstrings", 0.3), m("lower_back", 0.2)]
     }),
     // ── lunge / unilateral ────────────────────────────────────────────
@@ -2343,7 +2348,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "bodyweight",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("chest", 0.65), m("triceps", 0.2), m("front_delts", 0.15)],
       bodyweightFactor: 0.65
     }),
@@ -2393,7 +2398,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "bodyweight",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("chest", 0.45), m("triceps", 0.4), m("front_delts", 0.15)],
       bodyweightFactor: 1
     }),
@@ -2407,7 +2412,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "bodyweight",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("lats", 0.6), m("upper_back", 0.2), m("biceps", 0.2)],
       bodyweightFactor: 1
     }),
@@ -2420,7 +2425,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "bodyweight",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("lats", 0.5), m("biceps", 0.35), m("upper_back", 0.15)],
       bodyweightFactor: 1
     }),
@@ -2431,7 +2436,7 @@ var TrainEngine = (() => {
       pattern: "vertical_pull",
       equipment: "machine",
       loading: "stack",
-      incrementLb: 10,
+      increment: 10,
       primary: [m("lats", 0.6), m("upper_back", 0.2), m("biceps", 0.2)]
     }),
     // ── horizontal pull ───────────────────────────────────────────────
@@ -2459,7 +2464,7 @@ var TrainEngine = (() => {
       pattern: "horizontal_pull",
       equipment: "cable",
       loading: "stack",
-      incrementLb: 10,
+      increment: 10,
       primary: [m("upper_back", 0.45), m("lats", 0.3), m("biceps", 0.25)]
     }),
     bar({
@@ -2470,7 +2475,8 @@ var TrainEngine = (() => {
       equipment: "cable",
       loading: "stack",
       e1rmValid: false,
-      incrementLb: 5,
+      increment: 5,
+      incrementKg: 2.5,
       primary: [m("rear_delts", 0.5), m("upper_back", 0.3), m("traps", 0.2)]
     }),
     // ── arms ──────────────────────────────────────────────────────────
@@ -2510,7 +2516,8 @@ var TrainEngine = (() => {
       equipment: "cable",
       loading: "stack",
       e1rmValid: false,
-      incrementLb: 5,
+      increment: 5,
+      incrementKg: 2.5,
       primary: [m("triceps", 1)]
     }),
     bar({
@@ -2530,7 +2537,7 @@ var TrainEngine = (() => {
       equipment: "machine",
       loading: "stack",
       e1rmValid: false,
-      incrementLb: 10,
+      increment: 10,
       primary: [m("hamstrings", 0.9), m("calves", 0.1)]
     }),
     bar({
@@ -2541,7 +2548,7 @@ var TrainEngine = (() => {
       equipment: "machine",
       loading: "stack",
       e1rmValid: false,
-      incrementLb: 10,
+      increment: 10,
       primary: [m("quads", 1)]
     }),
     bar({
@@ -2552,7 +2559,7 @@ var TrainEngine = (() => {
       equipment: "machine",
       loading: "stack",
       e1rmValid: false,
-      incrementLb: 10,
+      increment: 10,
       primary: [m("calves", 1)]
     }),
     // ── core ──────────────────────────────────────────────────────────
@@ -2565,7 +2572,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "time",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("abs", 0.7), m("obliques", 0.3)]
     }),
     bar({
@@ -2578,7 +2585,7 @@ var TrainEngine = (() => {
       defaultSetKind: "time",
       unilateral: true,
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("obliques", 0.75), m("abs", 0.25)]
     }),
     bar({
@@ -2590,7 +2597,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "bodyweight",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("abs", 0.7), m("obliques", 0.15), m("forearms", 0.15)],
       bodyweightFactor: 0.4
     }),
@@ -2603,7 +2610,8 @@ var TrainEngine = (() => {
       loading: "stack",
       unilateral: true,
       e1rmValid: false,
-      incrementLb: 5,
+      increment: 5,
+      incrementKg: 2.5,
       primary: [m("obliques", 0.7), m("abs", 0.3)]
     }),
     // ── explosiveness: what taekwondo and soccer actually need ────────
@@ -2616,7 +2624,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "bodyweight",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("quads", 0.45), m("glutes", 0.4), m("calves", 0.15)],
       bodyweightFactor: 1
     }),
@@ -2629,7 +2637,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "distance",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("glutes", 0.4), m("quads", 0.35), m("hamstrings", 0.25)]
     }),
     bar({
@@ -2641,7 +2649,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "time_distance",
       e1rmValid: false,
-      incrementLb: 2.5,
+      increment: 2.5,
       primary: [m("hamstrings", 0.3), m("quads", 0.25), m("glutes", 0.25), m("calves", 0.2)]
     }),
     bar({
@@ -2653,7 +2661,7 @@ var TrainEngine = (() => {
       loading: "free",
       defaultSetKind: "distance",
       e1rmValid: false,
-      incrementLb: 10,
+      increment: 10,
       primary: [m("quads", 0.4), m("glutes", 0.3), m("calves", 0.2), m("abs", 0.1)]
     }),
     bar({
@@ -6487,7 +6495,6 @@ Say that back in one short sentence, in the second person, keeping the number ex
   }
 
   // lib/train/import.ts
-  var LB_PER_KG2 = 2.2046226218;
   function parseCsv(text) {
     const rows = [];
     let row = [];
@@ -6550,7 +6557,7 @@ Say that back in one short sentence, in the second person, keeping the number ex
     return Number.isFinite(n2) ? n2 : void 0;
   }
   var round11 = (n2) => Math.round(n2 * 100) / 100;
-  function readRows(rows, source, strongUnit) {
+  function readRows(rows, source) {
     const cols = headerIndex(rows[0] || []);
     const at = (row, key) => cols[key] === void 0 ? "" : row[cols[key]];
     const out = [];
@@ -6560,20 +6567,13 @@ Say that back in one short sentence, in the second person, keeping the number ex
       if (!date || !name) continue;
       const setType = String(at(row, "set_type") || "").toLowerCase();
       const warmup = setType === "warmup" || setType === "warm up";
-      let weightLb;
-      if (source === "hevy") {
-        const kg = num(at(row, "weight_kg"));
-        weightLb = kg === void 0 ? void 0 : round11(kg * LB_PER_KG2);
-      } else {
-        const w = num(at(row, "weight"));
-        weightLb = w === void 0 ? void 0 : strongUnit === "kg" ? round11(w * LB_PER_KG2) : w;
-      }
+      const weight = num(source === "hevy" ? at(row, "weight_kg") : at(row, "weight"));
       const km = num(at(row, "distance_km"));
       const distance = num(at(row, "distance"));
       out.push({
         date,
         name,
-        weightLb,
+        weight,
         reps: num(at(row, "reps")),
         seconds: num(source === "hevy" ? at(row, "duration_seconds") : at(row, "seconds")),
         metres: km !== void 0 ? round11(km * 1e3) : distance,
@@ -6589,7 +6589,7 @@ Say that back in one short sentence, in the second person, keeping the number ex
     if (hasTime && hasDistance) return "time_distance";
     if (hasDistance) return "distance";
     if (hasTime && !row.reps) return "time";
-    if (row.weightLb === void 0 || row.weightLb === 0) {
+    if (row.weight === void 0 || row.weight === 0) {
       return row.reps ? "reps_only" : "time";
     }
     return "reps_weight";
@@ -6608,7 +6608,8 @@ Say that back in one short sentence, in the second person, keeping the number ex
       duplicates: 0
     };
     if (source === "unknown" || rows.length < 2) return { entries: [], report: empty };
-    const raw = readRows(rows, source, opts.strongUnit || "lb");
+    const unit = source === "hevy" ? "kg" : opts.strongUnit || "lb";
+    const raw = readRows(rows, source);
     const unresolved = /* @__PURE__ */ new Map();
     const byKey = /* @__PURE__ */ new Map();
     const existing = opts.existing || {};
@@ -6630,18 +6631,19 @@ Say that back in one short sentence, in the second person, keeping the number ex
         exerciseId: id,
         displayName: resolved.match.name,
         kg: 0,
+        unit,
         sets: []
       };
       const kind = kindOf(row);
       const set = { imported: source, warmup: row.warmup || void 0 };
       if (kind !== "reps_weight") set.kind = kind;
-      if (row.weightLb !== void 0) set.w = row.weightLb;
+      if (row.weight !== void 0) set.w = row.weight;
       if (row.reps !== void 0) set.r = row.reps;
       if (row.seconds !== void 0) set.s = row.seconds;
       if (row.metres !== void 0) set.m = row.metres;
       if (row.rpe !== void 0) set.rpe = row.rpe;
       entry.sets.push(set);
-      if (!row.warmup && (row.weightLb || 0) > entry.kg) entry.kg = row.weightLb || 0;
+      if (!row.warmup && (row.weight || 0) > entry.kg) entry.kg = row.weight || 0;
       byKey.set(key, entry);
     }
     const entries = [...byKey.values()].sort(
@@ -7007,6 +7009,25 @@ function migrateHistorySessionIds(){
     }
   }
 }
+/* A custom increment set before this field's rename is saved under the old
+   key, and incrementFor only ever reads the new one — without this, that
+   athlete's explicit override would silently stop applying and progression
+   would quietly fall back to the fitted or default step instead, with
+   nothing telling them it changed. Renamed in place, once, here, rather
+   than taught to incrementFor itself: a reader that accepts two names for
+   the same field is how the rename plan called it got started. */
+function migrateCustomLibIncrementKey(){
+  const lib = STATE.customLib;
+  if(!lib || typeof lib!=='object') return;
+  for(const id of Object.keys(lib)){
+    const info = lib[id];
+    if(!info || typeof info!=='object') continue;
+    if(info.increment===undefined && typeof info.incrementLb==='number'){
+      info.increment = info.incrementLb;
+    }
+    delete info.incrementLb;
+  }
+}
 
 /* ---- build / load state ---------------------------------------------
    ONE session, keyed by today's real date — rolls over to a fresh, empty
@@ -7188,7 +7209,7 @@ function otherEntries(){
 }
 /* The estimate, summarised. It reaches readiness THROUGH the readiness
    context and nowhere else — there is no path from here to a lift. */
-function otherLoadNow(){ return TrainEngine.recentOtherLoad(otherEntries(), today); }
+function otherLoadNow(){ return ((()=>undefined))(otherEntries(), today); }
 /* Days the athlete trained, counting the runs. A frequency streak asks
    "did you train this week", and a run is training. */
 function allTrainingDates(){
@@ -7451,7 +7472,8 @@ function todayEntry(e){
 function prFor(e, idx){
   const s=e.log[idx];
   if(!s) return { kind:null, scope:null, e1rm:null };
-  return TrainEngine.classifyPR(histFor(e).filter(x=>!x.off), prCandidateFor(e, idx), Date.now());
+  return TrainEngine.classifyPR(histFor(e).filter(x=>!x.off), prCandidateFor(e, idx), Date.now(),
+    STATE.unit==='kg'?'kg':'lb');
 }
 function isPR(e, idx){ return prFor(e, idx).kind !== null; }
 function isBigPR(e, idx){ return prFor(e, idx).kind === 'e1rm'; }
@@ -8515,7 +8537,7 @@ function progressionInputFor(e, rx){
     repRange: repRangeFor(e) || undefined,
     sets: rx.sets,
     loading: loadingFor(e),
-    incrementLb: incrementFor(e),
+    increment: incrementFor(e),
     kind: kindFor(e),
     assisted: flagFor(e,'assisted'),
     incrementSeconds: incrementFor(e,'incrementSeconds'),
@@ -8582,11 +8604,11 @@ function fittedParams(){
 
 function incrementFor(e, field){
   const info = STATE.customLib && STATE.customLib[e.id];
-  const v = info && info[field || 'incrementLb'];
+  const v = info && info[field || 'increment'];
   /* An increment the athlete set by hand always wins: a fitted value is
      evidence about them, and an explicit one is an instruction from them. */
   if(typeof v === 'number' && v > 0) return v;
-  if(field && field !== 'incrementLb') return undefined;
+  if(field && field !== 'increment') return undefined;
   const fitted = TrainEngine.fittedIncrementFor(fittedParams(), e.id, undefined);
   return typeof fitted === 'number' && fitted > 0 ? fitted : undefined;
 }
@@ -8833,7 +8855,7 @@ function renderPill(e, rx, idx){
      estimated 1RM, say so before the set rather than celebrating after. */
   const nearMiss = logged ? null : TrainEngine.nearMissCue(
     histFor(e).filter(x=>!x.off), { weight:prefillKg, reps:prefillR },
-    (STATE.customLib&&STATE.customLib[e.id]&&STATE.customLib[e.id].incrementLb)||5, Date.now(),
+    (STATE.customLib&&STATE.customLib[e.id]&&STATE.customLib[e.id].increment)||5, Date.now(),
     STATE.unit==='kg'?'kg':'lb');
   const pr = prFor(e, idx);
   const setK=kindFor(e);
@@ -9129,6 +9151,16 @@ function rederiveFromHistory(){
     const rows=(STATE.history[id]||[]).filter(x=>!x.off);
     rows.sort((a,b)=>a.date.localeCompare(b.date));
     STATE.history[id]=rows;
+    /* A lift whose own rows disagree about their unit is reconciled
+       correctly on every read — nothing here is wrong — but it is also
+       never supposed to happen on its own: today the only way there is
+       an import crossing a Hevy/Strong unit boundary, or (should the
+       display unit ever become toggleable) a flip landing between two
+       writes. Surfaced rather than silent, so that's visible instead of
+       looking like ordinary, single-unit history. */
+    if(rows.length && !TrainEngine.historyUnitsAgree(rows)){
+      console.warn('[train] '+id+' history disagrees about its unit — reconciled per read, nothing rewritten');
+    }
     const last=rows[rows.length-1];
     const ex=curSession().ex.find(x=>x.id===id);
     if(ex && last){ const w=TrainEngine.topWorkingWeight(last); if(w>0) ex.lastKg=w; }
@@ -9214,7 +9246,13 @@ function rollupFor(e, date){
     /* The superset this lift was in, recorded with the session. Rest is
        only comparable between sessions of the same shape, and without
        this a switch away from supersets reads as rushing the rest. */
-    const row={date, kg: top ? top.kg : prescription(e).kg, sets, sessionId: sid};
+    /* Every row this write creates carries the unit it was actually logged
+       in — STATE.unit is the one place that word lives, same as the
+       sentence-building reads in progressionInputFor. Never omitted: an
+       unmarked row means "written before this field existed", and a live
+       write happening now is never that. */
+    const row={date, kg: top ? top.kg : prescription(e).kg, sets, sessionId: sid,
+      unit: STATE.unit==='kg'?'kg':'lb'};
     if(e.group) row.group=e.group;
     h.push(row);
     h.sort((a,b)=>a.date.localeCompare(b.date));
@@ -9841,8 +9879,10 @@ function runImport(text, unit, status){
     STATE.history=STATE.history||{};
     const rows=(STATE.history[entry.exerciseId]||[]).filter(x=>x.date!==entry.date);
     /* Imported rows carry atEstimated so the timing reads skip them: no
-       timestamp was observed and none is claimed. */
-    rows.push({ date:entry.date, kg:entry.kg, imported:r.source,
+       timestamp was observed and none is claimed. entry.unit is the
+       SOURCE's own unit (importCsv: always kg for Hevy, the athlete's
+       stated unit for Strong) — written down as-is, never converted. */
+    rows.push({ date:entry.date, kg:entry.kg, unit:entry.unit, imported:r.source,
                 sets:entry.sets.map(st=>Object.assign({}, st, { atEstimated:true })) });
     rows.sort((a,b)=>a.date.localeCompare(b.date));
     STATE.history[entry.exerciseId]=rows;
@@ -10094,6 +10134,7 @@ function openSettings(){
           snapshotNow('before restore');
           Object.assign(STATE, out.state);
           migrateHistorySessionIds();
+          migrateCustomLibIncrementKey();
           rederiveFromHistory(); saveState();
           restoreStatus.style.color='var(--signal)';
           restoreStatus.textContent='Restored '+out.reason+'.';
@@ -11735,7 +11776,7 @@ function entryIsPR(id, entry, full){
       kind: set.kind||kind, weight:set.w, reps:set.r, seconds:set.s, metres:set.m,
       assisted: set.assisted||assistedFlag, warmup:set.warmup, fail:set.fail, e1rmValid,
     };
-    return TrainEngine.classifyPR(historyUpToHere, candidate, now).kind!==null;
+    return TrainEngine.classifyPR(historyUpToHere, candidate, now, entry.unit||'lb').kind!==null;
   });
 }
 /* Every date carrying a record, driven from the SAME classifyPR the live
@@ -12056,6 +12097,7 @@ function spawnParticles(root){
   const usable = d && typeof d==='object' && !Array.isArray(d) && d.session && !d.days;
   STATE = usable ? d : buildState();
   STATE.customLib = STATE.customLib || {};
+  migrateCustomLibIncrementKey();
   STATE.finishedDates = STATE.finishedDates || [];
   STATE.templates = STATE.templates || [];
   STATE.history = STATE.history || {};

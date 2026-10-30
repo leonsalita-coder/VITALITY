@@ -27,7 +27,7 @@ const state = () => ({
       deload: false, note: '', log: [null, null, null],
     }],
   },
-  history: {}, customLib: { bench: { kind: 'reps_weight', incrementLb: 5 } },
+  history: {}, customLib: { bench: { kind: 'reps_weight', increment: 5 } },
   exerciseNames: { bench: 'Bench Press' }, deloadStates: {}, finishedDates: [],
   templates: [], shortTermGoal: '', otherTraining: [], photos: [],
   sessionDurations: [], liftGoals: [], bodyweight: [], predictions: {},

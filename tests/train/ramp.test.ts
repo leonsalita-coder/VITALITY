@@ -167,7 +167,7 @@ describe('ramp sets are warm-ups by construction', () => {
       { date: '2026-09-05', kg: 315, sets: entry.sets },
       { date: '2026-09-12', kg: 315, sets: entry.sets },
     ]
-    const suggestion = suggestTarget(withRamp, { reps: 5, sets: 3, incrementLb: 5 }, NOW)
+    const suggestion = suggestTarget(withRamp, { reps: 5, sets: 3, increment: 5 }, NOW)
     // 315 is the work; the 45 lb bar in the ramp must not read as the load
     expect(suggestion.weight).toBeGreaterThanOrEqual(315)
   })

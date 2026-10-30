@@ -70,7 +70,7 @@ const state = () => ({
     off: false, warmup: [], cooldown: [], ex: [exercise('bench', 'Bench Press')],
   },
   history: { bench: benchHistory() },
-  customLib: { bench: { equipment: 'Barbell', kind: 'reps_weight', incrementLb: 5, primary: [{ muscle: 'chest', share: 1 }] } },
+  customLib: { bench: { equipment: 'Barbell', kind: 'reps_weight', increment: 5, primary: [{ muscle: 'chest', share: 1 }] } },
   exerciseNames: { bench: 'Bench Press' }, deloadStates: {},
   finishedDates: [], templates: [], shortTermGoal: '', otherTraining: [],
   photos: [], sessionDurations: [], liftGoals: [],

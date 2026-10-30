@@ -88,6 +88,41 @@ describe('bestE1RM', () => {
   })
 })
 
+/**
+ * bestE1RM reads rows that AGREE, per the row-level unit amendment: it
+ * normalizes every row to the target unit before comparing magnitudes,
+ * rather than comparing whatever raw numbers each row happens to carry.
+ * An unmarked row is legacy lb, same default as readableEntries and
+ * normalizeHistoryUnit.
+ */
+describe('bestE1RM honours a target unit', () => {
+  it('compares kg-tagged rows as kg, without converting them', () => {
+    const history: HistoryEntry[] = [
+      { date: '2026-06-10', kg: 100, unit: 'kg', sets: [{ w: 100, r: 1 }] },
+    ]
+    expect(bestE1RM(history, {}, 'kg')!.value).toBe(100)
+  })
+
+  it('converts an unmarked (legacy lb) row before comparing it as kg', () => {
+    const history: HistoryEntry[] = [{ date: '2026-06-10', kg: 220.46, sets: [{ w: 220.46, r: 1 }] }]
+    expect(bestE1RM(history, {}, 'kg')!.value).toBeCloseTo(100, 0)
+  })
+
+  it('reconciles a history where rows disagree about their unit', () => {
+    /* The case nobody had written: one real session in kg, one real
+       session in lb, same lift. Read as kg, the lb row must be
+       converted before the comparison, not compared raw — 225 lb
+       (~102 kg) is the true best here, not 100 kg. */
+    const history: HistoryEntry[] = [
+      { date: '2026-06-01', kg: 100, unit: 'kg', sets: [{ w: 100, r: 1 }] },
+      { date: '2026-06-10', kg: 225, unit: 'lb', sets: [{ w: 225, r: 1 }] },
+    ]
+    const best = bestE1RM(history, {}, 'kg')!
+    expect(best.date).toBe('2026-06-10')
+    expect(best.value).toBeCloseTo(102.06, 1)
+  })
+})
+
 describe('classifyPR', () => {
   const history = [session('2026-06-10', 225, [5, 5, 5])] // best e1RM 262.5
   const today = at('2026-09-18')
@@ -153,6 +188,59 @@ describe('classifyPR', () => {
 
   it('uses a rolling window of a year', () => {
     expect(ROLLING_PR_DAYS).toBe(365)
+  })
+})
+
+/**
+ * classifyPR says which unit a weight-based record is in — the field a
+ * caller renders the number with — so a kg athlete needs the real word,
+ * not a hardcoded 'lb' that happened to be true for as long as the whole
+ * store was pounds. And the history it compares against has to be read
+ * as the SAME unit the candidate claims to be in, or a kg candidate would
+ * be judged against raw, unconverted legacy numbers.
+ */
+describe('classifyPR honours a target unit', () => {
+  const today = at('2026-09-18')
+
+  it('reports the unit it was asked for, on an e1RM PR', () => {
+    const history: HistoryEntry[] = [
+      { date: '2026-06-10', kg: 100, unit: 'kg', sets: [{ w: 100, r: 5 }] },
+    ]
+    const pr = classifyPR(history, { weight: 110, reps: 5 }, today, 'kg')
+    expect(pr.kind).toBe('e1rm')
+    expect(pr.unit).toBe('kg')
+  })
+
+  it('reports the unit it was asked for, on a quiet weight PR', () => {
+    const history: HistoryEntry[] = [
+      { date: '2026-06-10', kg: 100, unit: 'kg', sets: [{ w: 100, r: 5 }, { w: 100, r: 5 }, { w: 100, r: 5 }] },
+    ]
+    // 104x1 = 104 e1RM, well under 100x5's 116.67 — but it IS a weight PR
+    const pr = classifyPR(history, { weight: 104, reps: 1 }, today, 'kg')
+    expect(pr.kind).toBe('weight')
+    expect(pr.unit).toBe('kg')
+  })
+
+  it('defaults to lb, unchanged, when no unit is given', () => {
+    const history = [session('2026-06-10', 225, [5, 5, 5])]
+    const pr = classifyPR(history, { weight: 245, reps: 3 }, today)
+    expect(pr.unit).toBe('lb')
+  })
+
+  it('reconciles a history where rows disagree about their unit', () => {
+    /* The case nobody had written: one real session logged in kg (95),
+       one in lb (225, ~102.06 kg) — on the same lift. Read raw, 225 looks
+       like the bigger number and the whole comparison runs in the wrong
+       scale; read correctly, 102.06 kg is the true all-time best, and a
+       103 kg single beats it by a hair. A raw, unconverted comparison
+       would judge 103 against 225 and find nothing — kind: null. */
+    const history: HistoryEntry[] = [
+      { date: '2026-06-01', kg: 95, unit: 'kg', sets: [{ w: 95, r: 1 }] },
+      { date: '2026-06-10', kg: 225, unit: 'lb', sets: [{ w: 225, r: 1 }] },
+    ]
+    const pr = classifyPR(history, { weight: 103, reps: 1 }, today, 'kg')
+    expect(pr.kind).toBe('e1rm')
+    expect(pr.unit).toBe('kg')
   })
 })
 
@@ -602,10 +690,33 @@ describe('the edges that were still unpinned', () => {
   })
 
   it('renders the athlete\'s own unit, never a hardcoded lb', () => {
-    const h = [session('2026-09-01', 200, [1])]
+    /* Tagged unit:'kg' deliberately: an unmarked row means pre-kg legacy
+       data, and nearMissCue now normalizes history to the unit it is
+       asked for, the same as suggestTarget does — an unmarked row read
+       as kg would otherwise be converted as if it were lb. */
+    const h = [{ ...session('2026-09-01', 200, [1]), unit: 'kg' as const }]
     const cue = nearMissCue(h, { weight: 195, reps: 1 }, 5, NOW, 'kg')
     expect(cue).toMatch(/5 kg under your best/)
     expect(cue).not.toMatch(/\blb\b/)
+  })
+
+  it('normalizes a legacy (unmarked) row instead of comparing it raw', () => {
+    /* Positive control: the identical 90.72, correctly TAGGED kg, is a
+       genuine near miss — proving this harness can detect one at all,
+       so the absence asserted below is not just a fixture that never
+       produced anything to find. */
+    const tagged = [{ ...session('2026-09-01', 90.72, [1]), unit: 'kg' as const }]
+    expect(nearMissCue(tagged, { weight: 88, reps: 1 }, 5, NOW, 'kg')).toMatch(/kg under your best/)
+
+    /* The real case: the SAME number, unmarked — legacy lb, per the
+       migration default — read as kg. Converted correctly first
+       (90.72 lb is ~41.15 kg), the deficit against an 88 kg prefill is
+       deeply negative, so no cue fires. A naive raw comparison (never
+       converting) would instead see a 2.72 deficit, well inside the
+       window, and wrongly speak up. */
+    const h = [session('2026-09-01', 90.72, [1])] // unmarked: legacy lb
+    const cue = nearMissCue(h, { weight: 88, reps: 1 }, 5, NOW, 'kg')
+    expect(cue).toBeNull()
   })
 
   it('counts a session on the first day of the rolling window', () => {

@@ -11,17 +11,22 @@
  * will not claim a timestamp it did not observe, and it will not double a
  * history because somebody imported the same file twice.
  *
- * UNITS: this is the one place a conversion is correct. Hevy exports
- * kilograms and the store is pounds, so the boundary converts. Nothing
- * inside the app converts anything.
+ * UNITS: this is not a place a conversion happens, any more than any
+ * other reader of a row is. Hevy always exports kilograms; Strong's
+ * export is in whatever unit the athlete tells us it was, defaulting to
+ * pounds. Either way, the number is written down exactly as the source
+ * gave it, tagged with that source's own unit on the entry — never
+ * converted to a store-wide unit, because there is no such thing: a
+ * stored weight is a number AND its unit, together, and conversion
+ * happens only when something reads a row whose unit differs from what
+ * it needs, not when a row is written. See lib/train/units.ts.
  *
  * Pure and DOM-free.
  */
 
 import { resolveExercise, type ResolveOptions } from './identity'
 import type { HistorySet, SetKind } from './sets'
-
-export const LB_PER_KG = 2.2046226218
+import type { WeightUnit } from './units'
 
 export type ImportSource = 'hevy' | 'strong' | 'unknown'
 
@@ -35,6 +40,8 @@ export interface ImportedEntry {
   exerciseId: string
   displayName: string
   kg: number
+  /** What `kg` and every set's `w` actually are: the source's own unit. */
+  unit: WeightUnit
   sets: ImportedSet[]
 }
 
@@ -126,7 +133,8 @@ const round = (n: number) => Math.round(n * 100) / 100
 interface RawRow {
   date: string
   name: string
-  weightLb?: number
+  /** Exactly what the source wrote — see importCsv for which unit that is. */
+  weight?: number
   reps?: number
   seconds?: number
   metres?: number
@@ -134,7 +142,7 @@ interface RawRow {
   warmup: boolean
 }
 
-function readRows(rows: string[][], source: ImportSource, strongUnit: 'lb' | 'kg'): RawRow[] {
+function readRows(rows: string[][], source: ImportSource): RawRow[] {
   const cols = headerIndex(rows[0] || [])
   const at = (row: string[], key: string) => (cols[key] === undefined ? '' : row[cols[key]])
   const out: RawRow[] = []
@@ -147,21 +155,14 @@ function readRows(rows: string[][], source: ImportSource, strongUnit: 'lb' | 'kg
     const setType = String(at(row, 'set_type') || '').toLowerCase()
     const warmup = setType === 'warmup' || setType === 'warm up'
 
-    let weightLb: number | undefined
-    if (source === 'hevy') {
-      const kg = num(at(row, 'weight_kg'))
-      weightLb = kg === undefined ? undefined : round(kg * LB_PER_KG)
-    } else {
-      const w = num(at(row, 'weight'))
-      weightLb = w === undefined ? undefined : strongUnit === 'kg' ? round(w * LB_PER_KG) : w
-    }
+    const weight = num(source === 'hevy' ? at(row, 'weight_kg') : at(row, 'weight'))
 
     const km = num(at(row, 'distance_km'))
     const distance = num(at(row, 'distance'))
     out.push({
       date,
       name,
-      weightLb,
+      weight,
       reps: num(at(row, 'reps')),
       seconds: num(source === 'hevy' ? at(row, 'duration_seconds') : at(row, 'seconds')),
       metres: km !== undefined ? round(km * 1000) : distance,
@@ -179,7 +180,7 @@ function kindOf(row: RawRow): SetKind {
   if (hasTime && hasDistance) return 'time_distance'
   if (hasDistance) return 'distance'
   if (hasTime && !row.reps) return 'time'
-  if (row.weightLb === undefined || row.weightLb === 0) {
+  if (row.weight === undefined || row.weight === 0) {
     return row.reps ? 'reps_only' : 'time'
   }
   return 'reps_weight'
@@ -187,7 +188,7 @@ function kindOf(row: RawRow): SetKind {
 
 export interface ImportOptions extends ResolveOptions {
   /** Strong exports in the athlete's chosen unit and does not always say. */
-  strongUnit?: 'lb' | 'kg'
+  strongUnit?: WeightUnit
   /** Existing history, so a second import of the same file changes nothing. */
   existing?: Record<string, Array<{ date: string }>>
 }
@@ -216,7 +217,11 @@ export function importCsv(text: string, opts: ImportOptions = {}): ImportResult 
   }
   if (source === 'unknown' || rows.length < 2) return { entries: [], report: empty }
 
-  const raw = readRows(rows, source, opts.strongUnit || 'lb')
+  /* One unit for the whole file: Hevy always exports kilograms, so the
+     athlete's own strongUnit answer is irrelevant to it and never
+     consulted; Strong's export is in whatever the athlete says it was. */
+  const unit: WeightUnit = source === 'hevy' ? 'kg' : (opts.strongUnit || 'lb')
+  const raw = readRows(rows, source)
   const unresolved = new Map<string, number>()
   const byKey = new Map<string, ImportedEntry>()
   const existing = opts.existing || {}
@@ -237,18 +242,18 @@ export function importCsv(text: string, opts: ImportOptions = {}): ImportResult 
 
     const key = `${id}@${row.date}`
     const entry = byKey.get(key) || {
-      date: row.date, exerciseId: id, displayName: resolved.match.name, kg: 0, sets: [],
+      date: row.date, exerciseId: id, displayName: resolved.match.name, kg: 0, unit, sets: [],
     }
     const kind = kindOf(row)
     const set: ImportedSet = { imported: source, warmup: row.warmup || undefined }
     if (kind !== 'reps_weight') set.kind = kind
-    if (row.weightLb !== undefined) set.w = row.weightLb
+    if (row.weight !== undefined) set.w = row.weight
     if (row.reps !== undefined) set.r = row.reps
     if (row.seconds !== undefined) set.s = row.seconds
     if (row.metres !== undefined) set.m = row.metres
     if (row.rpe !== undefined) set.rpe = row.rpe
     entry.sets.push(set)
-    if (!row.warmup && (row.weightLb || 0) > entry.kg) entry.kg = row.weightLb || 0
+    if (!row.warmup && (row.weight || 0) > entry.kg) entry.kg = row.weight || 0
     byKey.set(key, entry)
   }
 

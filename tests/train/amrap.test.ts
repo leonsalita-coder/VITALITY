@@ -41,7 +41,7 @@ const session = (back: number, weight: number, amrapReps: number | null, target 
   ],
 })
 
-const lift = { reps: 5, sets: 3, incrementLb: 5, repRange: [5, 5] as [number, number] }
+const lift = { reps: 5, sets: 3, increment: 5, repRange: [5, 5] as [number, number] }
 
 describe('the signal', () => {
   it('reads reps against the target', () => {

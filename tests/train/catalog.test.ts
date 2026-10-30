@@ -66,7 +66,7 @@ describe('catalog integrity', () => {
   })
 
   it('gives every entry a real increment', () => {
-    for (const e of CATALOG) expect(e.incrementLb).toBeGreaterThan(0)
+    for (const e of CATALOG) expect(e.increment).toBeGreaterThan(0)
   })
 
   it('marks the unilateral movements', () => {
@@ -136,8 +136,19 @@ describe('the catalog holds together as data', () => {
        and the lift would never progress. */
     const rack = loadableWeights(defaultPlateConfig(), 400)
     for (const e of CATALOG.filter((x) => x.loading === 'barbell')) {
-      expect(rack, `${e.id} increments by an unloadable ${e.incrementLb}`)
-        .toContain(DEFAULT_BAR_LB + e.incrementLb)
+      expect(rack, `${e.id} increments by an unloadable ${e.increment}`)
+        .toContain(DEFAULT_BAR_LB + e.increment)
+    }
+  })
+
+  it('keeps every barbell kg override on a real 1.25 kg plate-pair grid', () => {
+    /* No metric rack config exists yet to check loadability against
+       directly (defaultPlateConfig is lb-only), so this checks the one
+       fact that matters without it: a real metric plate pair is 1.25 kg,
+       so any authored kg override must be a multiple of that or it asks
+       for a plate nobody racks. */
+    for (const e of CATALOG.filter((x) => x.loading === 'barbell' && x.incrementKg !== undefined)) {
+      expect(e.incrementKg! % 1.25, `${e.id} increments by ${e.incrementKg} kg, not a plate-pair multiple`).toBe(0)
     }
   })
 
@@ -175,6 +186,59 @@ describe('this is what makes estimated mean something', () => {
   it('is NOT an even split, which is the whole point', () => {
     const spread = distribute(10, muscleSplitFrom(CATALOG_BY_ID.bench_press))
     expect(spread.chest).not.toBeCloseTo(spread.triceps!)
+  })
+})
+
+/**
+ * KG INCREMENTS — authored, not converted, and only where there is a real
+ * decision to make.
+ *
+ * Most entries never override the per-loading default at all — they get
+ * `increment: 5` from bar() because that happens to be both the lb barbell
+ * AND the lb dumbbell default, a coincidence that does not hold in kg
+ * (2.5 vs 2). Those entries correctly leave `incrementKg` unset and fall
+ * back to stepFor's own per-loading kg table. Of the lb values that DO
+ * override the per-loading default, several (leg_press, lat_pulldown,
+ * seated_cable_row, leg_curl, leg_extension, calf_raise) just restate the
+ * stack default of 10 lb — no real decision there either, so they too
+ * leave incrementKg unset. The five below are the only ones where the lb
+ * override is a genuine, different-from-default choice, so the kg side
+ * needs its own authored answer rather than a guess:
+ *
+ *   hip_thrust        10 lb (2x the 5 lb barbell default) -> 5 kg   (2x 2.5)
+ *   kettlebell_swing   8 lb, no loading default exists for 'free'  -> 4 kg,
+ *                      the real international kettlebell size increment
+ *   face_pull          5 lb (half the 10 lb stack default) -> 2.5 kg (half)
+ *   tricep_pushdown    5 lb (half the stack default)       -> 2.5 kg
+ *   cable_woodchop     5 lb (half the stack default)       -> 2.5 kg
+ */
+describe('kg increments — authored, not converted', () => {
+  it('authors a kg counterpart only for the handful of genuine lb overrides', () => {
+    const withKg = CATALOG.filter((e) => e.incrementKg !== undefined).map((e) => e.id).sort()
+    expect(withKg).toEqual(
+      ['cable_woodchop', 'face_pull', 'hip_thrust', 'kettlebell_swing', 'tricep_pushdown'].sort(),
+    )
+  })
+
+  it('gives each of those its own authored value', () => {
+    expect(CATALOG_BY_ID.hip_thrust.incrementKg).toBe(5)
+    expect(CATALOG_BY_ID.kettlebell_swing.incrementKg).toBe(4)
+    expect(CATALOG_BY_ID.face_pull.incrementKg).toBe(2.5)
+    expect(CATALOG_BY_ID.tricep_pushdown.incrementKg).toBe(2.5)
+    expect(CATALOG_BY_ID.cable_woodchop.incrementKg).toBe(2.5)
+  })
+
+  it('leaves the kg counterpart unset where the lb value only restates the loading default', () => {
+    const restated = [
+      'leg_press', 'lat_pulldown', 'seated_cable_row', 'leg_curl', 'leg_extension', 'calf_raise',
+    ]
+    for (const id of restated) expect(CATALOG_BY_ID[id].incrementKg, id).toBeUndefined()
+  })
+
+  it('never authors a kg counterpart that is not a positive number', () => {
+    for (const e of CATALOG.filter((x) => x.incrementKg !== undefined)) {
+      expect(e.incrementKg, e.id).toBeGreaterThan(0)
+    }
   })
 })
 

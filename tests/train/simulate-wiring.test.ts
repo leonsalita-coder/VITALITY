@@ -26,7 +26,7 @@ const state = () => ({
       deload: false, note: '', log: [null, null, null],
     }],
   },
-  history: {}, customLib: { bench: { kind: 'reps_weight', incrementLb: 5, primary: [{ muscle: 'chest', share: 1 }] } },
+  history: {}, customLib: { bench: { kind: 'reps_weight', increment: 5, primary: [{ muscle: 'chest', share: 1 }] } },
   exerciseNames: { bench: 'Bench Press' }, deloadStates: {}, finishedDates: [],
   templates: [], shortTermGoal: '', otherTraining: [], photos: [],
   sessionDurations: [], liftGoals: [], bodyweight: [], predictions: {},
@@ -82,7 +82,7 @@ describe('the scenario is built from the real lift', () => {
     const s = run(`simScenarioFor('x', 3, curSession().ex[0])`)
     expect(s.exercise.id).toBe('bench')
     expect(s.exercise.muscles).toEqual(['chest'])
-    expect(s.exercise.incrementLb).toBe(5)
+    expect(s.exercise.increment).toBe(5)
     expect(s.sessionsPerWeek).toBe(3)
   })
 })

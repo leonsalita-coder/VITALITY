@@ -45,8 +45,8 @@ describe('the size of a step', () => {
        a multiple of the step, so a 10 lb increment on 185 lands on 190 or
        200 depending on the grid. What must hold is that a bigger declared
        increment moves further, and that the result sits on the grid. */
-    const big = ask(clean, { incrementLb: 10 }).weight!
-    const small = ask(clean, { incrementLb: 2.5 }).weight!
+    const big = ask(clean, { increment: 10 }).weight!
+    const small = ask(clean, { increment: 2.5 }).weight!
     expect(big).toBeGreaterThan(small)
     expect(big % 10).toBe(0)
     expect(small % 2.5).toBe(0)
@@ -56,7 +56,7 @@ describe('the size of a step', () => {
     /* A stored value of the wrong type must not become the step. Without
        the type check it is used directly and the arithmetic produces a
        weight nobody can load. */
-    const s = ask(clean, { incrementLb: '10' as unknown as number })
+    const s = ask(clean, { increment: '10' as unknown as number })
     expect(Number.isFinite(s.weight!)).toBe(true)
     expect(s.weight).toBeGreaterThan(185)
   })
@@ -64,7 +64,7 @@ describe('the size of a step', () => {
   it('ignores an increment of zero', () => {
     /* Zero as a step divides by nothing when the result is snapped. The
        suggestion has to remain a real, loadable weight. */
-    const s = ask(clean, { incrementLb: 0 })
+    const s = ask(clean, { increment: 0 })
     expect(Number.isFinite(s.weight!)).toBe(true)
     expect(s.weight).toBeGreaterThan(185)
   })
@@ -403,7 +403,7 @@ describe('a weight of zero never becomes an empty bar', () => {
   it('lets assistance reach zero without landing on the bar', () => {
     const h = [session(14, 2.5, 8), session(7, 2.5, 8)]
     const s = suggestTarget(h,
-      lift({ kg: 2.5, assisted: true, loading: 'barbell', plates, incrementLb: 2.5 }), NOW)
+      lift({ kg: 2.5, assisted: true, loading: 'barbell', plates, increment: 2.5 }), NOW)
     expect(s.weight).toBe(0)
   })
 
@@ -437,7 +437,7 @@ describe('the ramp takes as few sessions as it needs', () => {
   const from = (prior: number, gapDays: number, increment: number, back: number[]) => {
     const h = [session(gapDays + 30, prior), session(gapDays, prior)]
     back.forEach((w, i) => h.push(session(back.length - 1 - i, w)))
-    return suggestTarget(h, lift({ kg: prior, incrementLb: increment }), NOW)
+    return suggestTarget(h, lift({ kg: prior, increment }), NOW)
   }
 
   it('reaches the old weight without an extra hold', () => {
