@@ -135,12 +135,15 @@ npm run mutate:fuzz
 ```
 
 Notes:
-- `--no-file-parallelism` on the child `vitest run` processes is
-  **load-bearing**, not a style choice (commit `31ce145`). The harness
-  spawns one `vitest run` per mutation — thousands across a full sweep —
-  and without it, vitest's default per-CPU worker forking saturates the
-  machine and produces false "survived" results from resource starvation,
-  not real gaps in the tests.
+- The harness runs vitest through `scripts/run-vitest.mjs`, never directly.
+  That wrapper is **load-bearing**: it always passes a worker count, and it
+  kills every worker when a run ends, times out or is itself killed.
+  Orphaned workers never exit by themselves; they filled 78 GB and
+  crashed a machine on 2026-12-18.
+- `fuzz` and `mutate` use one worker, because thousands of child runs at a
+  worker per CPU produced false results from resource starvation.
+  `callsites` uses up to 8. Set `MUTATE_MAX_WORKERS` to change that, from 1
+  to one fewer than your cores; there is no unlimited setting.
 - A full `--mode=mutate` sweep across every module is roughly **4 hours**
   by itself. `callsites` (95 candidates, each re-running every JSDOM-tagged
   wiring test file) turned out to be the second most expensive check, not

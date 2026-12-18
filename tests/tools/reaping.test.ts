@@ -96,7 +96,7 @@ async function outlived(argv: string[], workers: number, kill: (child: ChildProc
   }
 }
 
-/* Callsites is the mode that did it. Its baseline
+/* Callsites is the parallel mode, and the one that did it. Its baseline
    pass runs before anything is mutated, so a kill there leaves no dirt. */
 const CALLSITES = ['scripts/mutate.mjs', '--mode=callsites', '--limit=1']
 
@@ -109,14 +109,14 @@ const SUPERVISED = ['scripts/run-vitest.mjs', '--workers=2', ...TILE_FILES]
 
 describe('a killed run takes its workers with it', () => {
   it.each(['SIGINT', 'SIGTERM', 'SIGKILL'] as const)('harness killed with %s', async (signal) => {
-    expect(await outlived(CALLSITES, 1, (child) => child.kill(signal))).toEqual([])
+    expect(await outlived(CALLSITES, 2, (child) => child.kill(signal))).toEqual([])
   }, 60_000)
 
   it('whatever started the harness is killed, and the harness is not', async () => {
     /* A cut-off push: the process that launched the harness goes, and the
        harness is inherited by launchd with nobody waiting for it. */
     const launcher = `require('child_process').spawn(process.execPath, ${JSON.stringify(CALLSITES)}, { stdio: 'ignore' }); setInterval(() => {}, 1000)`
-    expect(await outlived(['-e', launcher], 1, (child) => child.kill('SIGKILL'))).toEqual([])
+    expect(await outlived(['-e', launcher], 2, (child) => child.kill('SIGKILL'))).toEqual([])
   }, 60_000)
 })
 

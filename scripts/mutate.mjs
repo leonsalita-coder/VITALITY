@@ -30,7 +30,7 @@ import { readFileSync, writeFileSync, readdirSync, mkdtempSync, cpSync, rmSync, 
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { TIMED_OUT, ABANDONED } from './run-vitest.mjs'
+import { resolveWorkers, TIMED_OUT, ABANDONED } from './run-vitest.mjs'
 
 const ENGINE_DIR = 'lib/train'
 const TEST_DIR = 'tests/train'
@@ -63,10 +63,17 @@ function runTests(patterns, expect = {}) {
        the abort that stopped two sweeps was resource starvation, not a
        real red test. Slower per run, and the only version that finishes.
 
+       Callsites opts in to more (expect.parallel), never to "as many as
+       vitest likes": resolveWorkers() always returns a number. Measured
+       2026-12-18: 16 of ~95 calls gave identical results serially and at
+       10 workers, twice. Fuzz and mutate were not measured and stay
+       serial. See OVERNIGHT.md, step 5.
+
        Started through run-vitest.mjs rather than npx so that a run which
        is killed, at any level and by any signal, takes its workers along. */
     const timeoutMs = expect.timeoutMs || 120_000
-    stdout = execFileSync(process.execPath, [SUPERVISOR, '--workers=1', `--timeout=${timeoutMs}`, ...patterns], {
+    const workers = expect.parallel ? resolveWorkers() : 1
+    stdout = execFileSync(process.execPath, [SUPERVISOR, `--workers=${workers}`, `--timeout=${timeoutMs}`, ...patterns], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, ...(expect.env || {}), RUN_OWNERS: String(STARTED_BY) },
       /* A mutation can turn a loop condition into a non-terminating one.
@@ -512,7 +519,7 @@ function modeCallsites(opts) {
   if (opts.limit) unique = evenlySampled(unique, opts.limit)
 
   const scope = tileTests()
-  const base = runTests(scope, { minFiles: scope.length })
+  const base = runTests(scope, { minFiles: scope.length, parallel: true })
   if (!base.ok) return harnessFailure(`callsite baseline: ${base.reason}`)
   if (base.failed) return harnessFailure(`callsite baseline already red (${base.failed} failing)`)
 
@@ -529,7 +536,7 @@ function modeCallsites(opts) {
       writeFileSync(tile, mutated)
       writeFileSync(TILES[1], mutated)
 
-      const r = runTests(scope, { minFiles: scope.length, minTests: base.total, baselineRan: true })
+      const r = runTests(scope, { minFiles: scope.length, minTests: base.total, baselineRan: true, parallel: true })
       snap.restore()
       if (!r.ok) return harnessFailure(`callsite ${call.name}: ${r.reason}`)
       if (r.lethal) killed++
@@ -790,6 +797,12 @@ function checkRatchet(mode, count, opts = {}) {
 
 function main() {
   recoverInterruptedRun()
+  /* Up front, not at the first parallel run: a bad setting is a misuse of
+     the tool, and must never be scored as something a mutation did. */
+  try { resolveWorkers() } catch (e) {
+    console.error(e.message)
+    process.exit(2)
+  }
   const args = process.argv.slice(2)
   const opts = {
     mode: (args.find((a) => a.startsWith('--mode=')) || '--mode=all').split('=')[1],

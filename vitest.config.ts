@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config'
+import { resolveWorkers } from './scripts/run-vitest.mjs'
 
 /*
  * One zone for the suite, alongside the pinned instant in
@@ -35,5 +36,9 @@ export default defineConfig({
      * of a gate that cannot produce a poisoned artefact or a flaky red.
      */
     fileParallelism: false,
+    /* Only reached if somebody passes --fileParallelism by hand. vitest's
+       own default is a worker per core; this makes the default a cap. */
+    maxWorkers: resolveWorkers(),
+    minWorkers: 1,
   },
 })
