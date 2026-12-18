@@ -7209,7 +7209,7 @@ function otherEntries(){
 }
 /* The estimate, summarised. It reaches readiness THROUGH the readiness
    context and nowhere else — there is no path from here to a lift. */
-function otherLoadNow(){ return ((()=>undefined))(otherEntries(), today); }
+function otherLoadNow(){ return TrainEngine.recentOtherLoad(otherEntries(), today); }
 /* Days the athlete trained, counting the runs. A frequency streak asks
    "did you train this week", and a run is training. */
 function allTrainingDates(){
