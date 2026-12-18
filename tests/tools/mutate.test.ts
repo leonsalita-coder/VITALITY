@@ -1023,14 +1023,17 @@ describe('a deliberately unpinned mode', () => {
     expect(b.lint).toBeTypeOf('number')
   })
 
-  it('leaves fuzz unpinned, deliberately — see docs/plans/fuzz-unpinned.md', () => {
-    /* fuzz's own baseline was noise, not signal: two clean runs on the
-       same commit produced two different survivor sets, traced to 27
-       test files reading the real clock instead of an injected one.
-       Asserted here so a stray --bless can't quietly re-pin it to
-       whatever a lucky run happens to show. */
+  it('pins fuzz only while the suite clock is pinned — see docs/plans/fuzz-unpinned.md', () => {
+    /* fuzz was null while the suite read the real clock: two clean runs
+       on the same commit produced different survivor sets, so any pinned
+       number would have been noise. It was re-pinned — at 0, measured on
+       two consecutive runs — only after tests/setup/clock.ts pinned the
+       clock and zone in Node and in every JSDOM window. The two move
+       together: drop the clock pin and fuzz's count is noise again, so
+       this fails rather than letting a pinned number gate on it. */
     const b = JSON.parse(readFileSync(FILE, 'utf8'))
-    expect(b.fuzz).toBeNull()
+    expect(b.fuzz).toBe(0)
+    expect(readFileSync('vitest.config.ts', 'utf8')).toMatch(/setupFiles:\s*\[[^\]]*tests\/setup\/clock\.ts/)
   })
 })
 
