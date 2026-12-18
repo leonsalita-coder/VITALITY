@@ -1445,8 +1445,10 @@ var TrainEngine = (() => {
     attribute: () => attribute,
     availableEquipment: () => availableEquipment,
     baselineWindow: () => baselineWindow,
+    beats: () => beats,
     bestE1RM: () => bestE1RM,
     bestE1rm: () => bestE1rm,
+    bestEffort: () => bestEffort,
     blockPermutationTest: () => blockPermutationTest,
     blockPermute: () => blockPermute,
     bodyweightAt: () => bodyweightAt,
@@ -1457,6 +1459,7 @@ var TrainEngine = (() => {
     chooseSignal: () => chooseSignal,
     classifyPR: () => classifyPR,
     collectSignals: () => collectSignals,
+    comparable: () => comparable,
     compareScenarios: () => compareScenarios,
     contributionOf: () => contributionOf,
     convertDistance: () => convertDistance,
@@ -1491,6 +1494,7 @@ var TrainEngine = (() => {
     exportJson: () => exportJson,
     fitParameters: () => fitParameters,
     fittedIncrementFor: () => fittedIncrementFor,
+    fixedValues: () => fixedValues,
     frequencyGaps: () => frequencyGaps,
     hasLoggedWork: () => hasLoggedWork,
     hasObservedTiming: () => hasObservedTiming,
@@ -1515,6 +1519,7 @@ var TrainEngine = (() => {
     longestWeekStreak: () => longestWeekStreak,
     makeSnapshot: () => makeSnapshot,
     mapMuscle: () => mapMuscle,
+    measureValue: () => measureValue,
     measuresInUnit: () => measuresInUnit,
     measuresOf: () => measuresOf,
     medianRest: () => medianRest,
@@ -1594,6 +1599,7 @@ var TrainEngine = (() => {
     suggestTarget: () => suggestTarget,
     surface: () => surface,
     systemicLoadNote: () => systemicLoadNote,
+    targetFor: () => targetFor,
     templatePlan: () => templatePlan,
     tokenKey: () => tokenKey,
     topWorkingMetres: () => topWorkingMetres,
@@ -1750,114 +1756,6 @@ var TrainEngine = (() => {
       out.sides = { left: limb(s.sides.left), right: limb(s.sides.right) };
     }
     return out;
-  }
-
-  // lib/train/resample.ts
-  var DEFAULT_ITERATIONS = 400;
-  var DEFAULT_MARGIN = 0.05;
-  var MIN_BLOCKS = 4;
-  function seededRandom(seed) {
-    let a = seed >>> 0 || 1;
-    return function next() {
-      a = a + 1831565813 >>> 0;
-      let t = a;
-      t = Math.imul(t ^ t >>> 15, t | 1);
-      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-      return ((t ^ t >>> 14) >>> 0) / 4294967296;
-    };
-  }
-  function blockPermute(series, blockSize, rand) {
-    const size = Math.max(1, Math.floor(blockSize));
-    const blocks = [];
-    for (let i = 0; i < series.length; i += size) blocks.push(series.slice(i, i + size));
-    for (let i = blocks.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      [blocks[i], blocks[j]] = [blocks[j], blocks[i]];
-    }
-    return [].concat(...blocks);
-  }
-  function lag1Autocorrelation(series) {
-    const mean5 = series.reduce((a, b) => a + b, 0) / series.length;
-    let num2 = 0;
-    let den = 0;
-    for (let i = 0; i < series.length; i++) {
-      const d = series[i] - mean5;
-      den += d * d;
-      if (i + 1 < series.length) num2 += d * (series[i + 1] - mean5);
-    }
-    return den === 0 ? 0 : num2 / den;
-  }
-  var significant = (n2, digits = 4) => (
-    /* No finite or zero guard. There was one, and mutation testing showed
-       it could be inverted without a single test noticing, because
-       toPrecision handles every case it was written for: zero gives
-       "0.000", NaN gives "NaN", an infinity gives "Infinity", and Number
-       parses all three straight back. A guard for cases the operation
-       already handles cannot be shown to do anything. */
-    Number(n2.toPrecision(digits))
-  );
-  var round = significant;
-  function blockPermutationTest(opts) {
-    const series = opts.series || [];
-    const labels = opts.labels || [];
-    const iterations = Math.max(1, Math.floor(opts.iterations ?? DEFAULT_ITERATIONS));
-    const margin = opts.margin ?? DEFAULT_MARGIN;
-    const size = Math.max(1, Math.floor(opts.blockSize || 1));
-    const blocks = Math.ceil(series.length / size);
-    const empty = (reason) => ({
-      effect: 0,
-      nullMean: 0,
-      nullSd: 0,
-      p: 1,
-      z: 0,
-      nullLow: 0,
-      nullHigh: 0,
-      detectable: 0,
-      autocorrelation: 0,
-      outside: false,
-      usable: false,
-      iterations,
-      blocks,
-      reason
-    });
-    if (series.length !== labels.length) return empty("series and labels differ in length");
-    if (blocks < MIN_BLOCKS) return empty(`only ${blocks} blocks; ${MIN_BLOCKS} needed`);
-    const effect = opts.statistic(series, labels);
-    const rand = seededRandom(opts.seed ?? 1);
-    const nulls = [];
-    for (let i = 0; i < iterations; i++) {
-      nulls.push(opts.statistic(blockPermute(series, size, rand), labels));
-    }
-    const ran = nulls.length;
-    const nullMean = nulls.reduce((a, b) => a + b, 0) / ran;
-    const variance = nulls.reduce((a, b) => a + (b - nullMean) ** 2, 0) / nulls.length;
-    const nullSd = Math.sqrt(variance);
-    const observed = Math.abs(effect - nullMean);
-    const atLeastAsExtreme = nulls.filter((n2) => Math.abs(n2 - nullMean) >= observed).length;
-    const p = (atLeastAsExtreme + 1) / (ran + 1);
-    const sorted = [...nulls].sort((a, b) => a - b);
-    const at = (q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
-    const nullLow = at(margin / 2);
-    const nullHigh = at(1 - margin / 2);
-    return {
-      effect: round(effect),
-      nullMean: round(nullMean),
-      nullSd: round(nullSd),
-      nullLow: round(nullLow),
-      nullHigh: round(nullHigh),
-      detectable: round((nullHigh - nullLow) / 2),
-      autocorrelation: significant(lag1Autocorrelation(series), 3),
-      p: round(p),
-      z: nullSd > 0 ? significant((effect - nullMean) / nullSd, 3) : 0,
-      /* Strictly below. Landing exactly ON the margin is not clearing it,
-         and the conservative direction is the right one for a finding
-         somebody may cut a third of their training over. */
-      outside: p < margin,
-      usable: true,
-      iterations: ran,
-      blocks,
-      reason: null
-    };
   }
 
   // lib/train/bodyweight.ts
@@ -2093,6 +1991,192 @@ var TrainEngine = (() => {
     return values.reduce((a, b) => a + b, 0) / values.length;
   }
 
+  // lib/train/target.ts
+  var higher = (measure, recorded = []) => ({ fixed: [], progressed: { measure, direction: "higher" }, recorded });
+  var BY_KIND = {
+    reps_weight: higher("load", ["reps"]),
+    reps_only: higher("reps"),
+    bodyweight: higher("reps"),
+    weighted_bodyweight: higher("reps", ["load"]),
+    time: higher("duration"),
+    distance: higher("distance"),
+    /* Further, with time as a tie-break. A race over a set distance is a
+       different target and has to declare itself. */
+    time_distance: higher("distance", ["duration"])
+  };
+  var MEASURES = ["load", "assistance", "reps", "duration", "distance"];
+  var listOf = (raw) => Array.isArray(raw) ? raw.filter((m2) => MEASURES.includes(m2)) : [];
+  function targetFor(kind = DEFAULT_SET_KIND, assisted = false, declared) {
+    const own = declared;
+    if (own && typeof own === "object") {
+      const rest = { fixed: listOf(own.fixed), recorded: listOf(own.recorded) };
+      if (own.progressed === null) return { ...rest, progressed: null };
+      const p = own.progressed;
+      if (p && MEASURES.includes(p.measure) && (p.direction === "higher" || p.direction === "lower")) {
+        return { ...rest, progressed: { measure: p.measure, direction: p.direction } };
+      }
+    }
+    if (kind === "reps_weight" && assisted) {
+      return { fixed: [], progressed: { measure: "assistance", direction: "lower" }, recorded: ["reps"] };
+    }
+    return BY_KIND[kind] || BY_KIND.reps_weight;
+  }
+  function beats(a, b, direction) {
+    return direction === "lower" ? a < b : a > b;
+  }
+  function measureValue(entry, set, measure) {
+    const held = measuresOf(set, entry);
+    switch (measure) {
+      case "load":
+      case "assistance":
+        return held[measure] ? setWeight(entry, set) : null;
+      case "reps":
+        return held.reps ? setReps(set) : null;
+      case "duration":
+        return held.duration ? setSeconds(set) : null;
+      case "distance":
+        return held.distance ? setMetres(set) : null;
+    }
+  }
+  function fixedValues(entry, set, target) {
+    const out = {};
+    for (const measure of target.fixed) {
+      const value = measureValue(entry, set, measure);
+      if (value != null) out[measure] = value;
+    }
+    return out;
+  }
+  var FIXED_TOLERANCE = 5e-3;
+  function comparable(a, b, target) {
+    return target.fixed.every((measure) => {
+      const x = a[measure];
+      const y = b[measure];
+      if (x == null || y == null) return false;
+      return Math.abs(x - y) <= Math.max(x, y) * FIXED_TOLERANCE;
+    });
+  }
+  function bestEffort(entry, target, opts = {}) {
+    if (!target.progressed) return null;
+    const { measure, direction } = target.progressed;
+    let best = null;
+    for (const set of workingSets(entry)) {
+      if (opts.kind && setKind(set) !== opts.kind) continue;
+      const value = measureValue(entry, set, measure);
+      if (value == null || value <= 0) continue;
+      if (opts.against && !comparable(fixedValues(entry, set, target), opts.against, target)) continue;
+      if (!best || beats(value, best.value, direction)) best = { value, set };
+    }
+    return best;
+  }
+
+  // lib/train/resample.ts
+  var DEFAULT_ITERATIONS = 400;
+  var DEFAULT_MARGIN = 0.05;
+  var MIN_BLOCKS = 4;
+  function seededRandom(seed) {
+    let a = seed >>> 0 || 1;
+    return function next() {
+      a = a + 1831565813 >>> 0;
+      let t = a;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function blockPermute(series, blockSize, rand) {
+    const size = Math.max(1, Math.floor(blockSize));
+    const blocks = [];
+    for (let i = 0; i < series.length; i += size) blocks.push(series.slice(i, i + size));
+    for (let i = blocks.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [blocks[i], blocks[j]] = [blocks[j], blocks[i]];
+    }
+    return [].concat(...blocks);
+  }
+  function lag1Autocorrelation(series) {
+    const mean5 = series.reduce((a, b) => a + b, 0) / series.length;
+    let num2 = 0;
+    let den = 0;
+    for (let i = 0; i < series.length; i++) {
+      const d = series[i] - mean5;
+      den += d * d;
+      if (i + 1 < series.length) num2 += d * (series[i + 1] - mean5);
+    }
+    return den === 0 ? 0 : num2 / den;
+  }
+  var significant = (n2, digits = 4) => (
+    /* No finite or zero guard. There was one, and mutation testing showed
+       it could be inverted without a single test noticing, because
+       toPrecision handles every case it was written for: zero gives
+       "0.000", NaN gives "NaN", an infinity gives "Infinity", and Number
+       parses all three straight back. A guard for cases the operation
+       already handles cannot be shown to do anything. */
+    Number(n2.toPrecision(digits))
+  );
+  var round = significant;
+  function blockPermutationTest(opts) {
+    const series = opts.series || [];
+    const labels = opts.labels || [];
+    const iterations = Math.max(1, Math.floor(opts.iterations ?? DEFAULT_ITERATIONS));
+    const margin = opts.margin ?? DEFAULT_MARGIN;
+    const size = Math.max(1, Math.floor(opts.blockSize || 1));
+    const blocks = Math.ceil(series.length / size);
+    const empty = (reason) => ({
+      effect: 0,
+      nullMean: 0,
+      nullSd: 0,
+      p: 1,
+      z: 0,
+      nullLow: 0,
+      nullHigh: 0,
+      detectable: 0,
+      autocorrelation: 0,
+      outside: false,
+      usable: false,
+      iterations,
+      blocks,
+      reason
+    });
+    if (series.length !== labels.length) return empty("series and labels differ in length");
+    if (blocks < MIN_BLOCKS) return empty(`only ${blocks} blocks; ${MIN_BLOCKS} needed`);
+    const effect = opts.statistic(series, labels);
+    const rand = seededRandom(opts.seed ?? 1);
+    const nulls = [];
+    for (let i = 0; i < iterations; i++) {
+      nulls.push(opts.statistic(blockPermute(series, size, rand), labels));
+    }
+    const ran = nulls.length;
+    const nullMean = nulls.reduce((a, b) => a + b, 0) / ran;
+    const variance = nulls.reduce((a, b) => a + (b - nullMean) ** 2, 0) / nulls.length;
+    const nullSd = Math.sqrt(variance);
+    const observed = Math.abs(effect - nullMean);
+    const atLeastAsExtreme = nulls.filter((n2) => Math.abs(n2 - nullMean) >= observed).length;
+    const p = (atLeastAsExtreme + 1) / (ran + 1);
+    const sorted = [...nulls].sort((a, b) => a - b);
+    const at = (q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
+    const nullLow = at(margin / 2);
+    const nullHigh = at(1 - margin / 2);
+    return {
+      effect: round(effect),
+      nullMean: round(nullMean),
+      nullSd: round(nullSd),
+      nullLow: round(nullLow),
+      nullHigh: round(nullHigh),
+      detectable: round((nullHigh - nullLow) / 2),
+      autocorrelation: significant(lag1Autocorrelation(series), 3),
+      p: round(p),
+      z: nullSd > 0 ? significant((effect - nullMean) / nullSd, 3) : 0,
+      /* Strictly below. Landing exactly ON the margin is not clearing it,
+         and the conservative direction is the right one for a finding
+         somebody may cut a third of their training over. */
+      outside: p < margin,
+      usable: true,
+      iterations: ran,
+      blocks,
+      reason: null
+    };
+  }
+
   // lib/train/records.ts
   var E1RM_MAX_REPS = 10;
   var ROLLING_PR_DAYS = 365;
@@ -2171,28 +2255,43 @@ var TrainEngine = (() => {
     d.setDate(d.getDate() + delta);
     return dateKey(d.getTime());
   }
+  var RECORD_OF = {
+    reps: { kind: "reps", unit: "reps" },
+    duration: { kind: "time", unit: "s" },
+    distance: { kind: "distance", unit: "m" }
+  };
+  function measureRecord(history, candidate, kind, target, opts) {
+    const { measure, direction } = target.progressed;
+    const offered = {
+      load: candidate.weight,
+      reps: candidate.reps,
+      duration: candidate.seconds,
+      distance: candidate.metres
+    };
+    const value = offered[measure] || 0;
+    if (value <= 0) return NO_PR;
+    const against = {};
+    for (const held of target.fixed) if (offered[held] != null) against[held] = offered[held];
+    let best = null;
+    for (const entry of readableEntries(history)) {
+      if (!eligible(entry, opts)) continue;
+      const effort = bestEffort(entry, target, { against, kind });
+      if (effort && (best == null || beats(effort.value, best, direction))) best = effort.value;
+    }
+    if (best == null || !beats(value, best, direction)) return NO_PR;
+    return { ...RECORD_OF[measure], scope: "all-time", e1rm: null };
+  }
   function classifyPR(history, candidate, now, unit = "lb") {
     if (!isWorkingSet(candidate)) return NO_PR;
     const today = dateKey(now);
     const base = { excludeDate: today };
     const kind = candidate.kind || DEFAULT_SET_KIND;
-    if (kind === "time") {
-      const best = bestBy(history, topWorkingSeconds, base);
-      const value2 = candidate.seconds || 0;
-      if (best > 0 && value2 > best) return { kind: "time", scope: "all-time", e1rm: null, unit: "s" };
-      return NO_PR;
-    }
-    if (kind === "distance" || kind === "time_distance") {
-      const best = bestBy(history, topWorkingMetres, base);
-      const value2 = candidate.metres || 0;
-      if (best > 0 && value2 > best) return { kind: "distance", scope: "all-time", e1rm: null, unit: "m" };
-      return NO_PR;
-    }
-    if (kind === "reps_only") {
-      const best = bestBy(history, topWorkingReps, base);
-      const value2 = candidate.reps || 0;
-      if (best > 0 && value2 > best) return { kind: "reps", scope: "all-time", e1rm: null, unit: "reps" };
-      return NO_PR;
+    const target = targetFor(kind, candidate.assisted === true, candidate.target);
+    if (!target.progressed) return NO_PR;
+    const belted = kind === "weighted_bodyweight" && !candidate.target;
+    const { measure } = target.progressed;
+    if (measure !== "load" && measure !== "assistance" && !belted && !candidate.assisted) {
+      return measureRecord(history, candidate, kind, target, base);
     }
     const agreeing = normalizeHistoryUnit(history, unit);
     if (candidate.assisted) {
@@ -4823,24 +4922,37 @@ var TrainEngine = (() => {
       reason: hasRange ? `+${delta} ${unit}, back to ${minReps} reps \u2014 hit ${shape} last time` : `+${delta} ${unit} \u2014 clean ${shape} last time`
     };
   }
-  function suggestNonLoad(kind, sessions, exercise) {
+  function stepOn(measure, exercise) {
+    if (measure === "reps") return 1;
+    if (measure === "duration") return exercise.incrementSeconds || DEFAULT_SECONDS_STEP;
+    return exercise.incrementMetres || DEFAULT_METRES_STEP;
+  }
+  function suggestMeasure(kind, sessions, exercise, target) {
+    const { measure, direction } = target.progressed;
+    const unit = measure === "reps" ? "reps" : measure === "duration" ? "s" : "m";
+    const say = (value) => describeMeasure(measure, value, unit);
+    const step = stepOn(measure, exercise);
+    const sign = direction === "lower" ? "\u2212" : "+";
     const real = sessions.filter((entry) => workingSets(entry).length > 0);
-    const repCounted = kind === "reps_only" || kind === "bodyweight" || kind === "weighted_bodyweight";
-    const read = repCounted ? topWorkingReps : kind === "time" ? topWorkingSeconds : topWorkingMetres;
-    const unit = repCounted ? " reps" : kind === "time" ? "s" : "m";
-    const step = repCounted ? 1 : kind === "time" ? exercise.incrementSeconds || DEFAULT_SECONDS_STEP : exercise.incrementMetres || DEFAULT_METRES_STEP;
-    const put = (value, basis, reason, estimated = false) => ({
-      kind,
-      weight: null,
-      reps: repCounted ? value : null,
-      seconds: kind === "time" || kind === "time_distance" ? value : null,
-      metres: kind === "distance" || kind === "time_distance" ? value : null,
-      basis,
-      estimated,
-      reason
-    });
-    if (!real.length) {
-      if (repCounted) {
+    const last = real[real.length - 1];
+    const lastBest = last && bestEffort(last, target);
+    const against = lastBest ? fixedValues(last, lastBest.set, target) : {};
+    const put = (value, basis, reason, estimated = false) => {
+      const at = (m2) => m2 === measure ? value : against[m2] ?? null;
+      return {
+        kind,
+        progressed: value ? { measure, value, unit, direction } : null,
+        weight: at("load"),
+        reps: at("reps"),
+        seconds: at("duration"),
+        metres: at("distance"),
+        basis,
+        estimated,
+        reason
+      };
+    };
+    if (!lastBest) {
+      if (measure === "reps") {
         return put(
           0,
           "unknown",
@@ -4848,19 +4960,33 @@ var TrainEngine = (() => {
           true
         );
       }
-      return put(step, "new", `starting at ${step}${unit} \u2014 first time logging this`);
+      if (direction === "lower") {
+        return put(null, "unknown", "nothing on record yet \u2014 do one at a steady effort, and we'll tune from there", true);
+      }
+      return put(step, "new", `starting at ${say(step)} \u2014 first time logging this`);
     }
-    const last = real[real.length - 1];
-    const current = read(last);
+    const current = lastBest.value;
     const sets = workingSets(last).length;
     if ((last.sets || []).some((set) => set.fail)) {
-      return put(current, "miss", `holding at ${current}${unit} \u2014 missed the last set`);
+      return put(current, "miss", `holding at ${say(current)} \u2014 missed the last set`);
     }
-    const previous = real.length > 1 ? read(real[real.length - 2]) : 0;
-    if (previous > 0 && current < previous) {
-      return put(current, "miss", `holding at ${current}${unit} \u2014 down from ${previous}${unit} last time`);
+    let previous = null;
+    for (let i = real.length - 2; i >= 0 && previous == null; i--) {
+      previous = bestEffort(real[i], target, { against })?.value ?? null;
     }
-    return put(current + step, "clean", `+${step}${unit} \u2014 clean ${sets}\xD7${current}${unit} last time`);
+    if (previous != null && beats(previous, current, direction)) {
+      const moved2 = direction === "lower" ? "up" : "down";
+      return put(current, "miss", `holding at ${say(current)} \u2014 ${moved2} from ${say(previous)} last time`);
+    }
+    const next = snap(measure, direction === "lower" ? current - step : current + step, exercise);
+    if (!beats(next, current, direction) || next <= 0) {
+      return put(current, "clean", `holding at ${say(current)} \u2014 no smaller step to take from here`);
+    }
+    return put(
+      next,
+      "clean",
+      `${sign}${say(tidy3(Math.abs(next - current)))} \u2014 clean ${sets}\xD7${say(current)} last time`
+    );
   }
   function suggestTarget(history, exercise, now) {
     const agreeing = normalizeHistoryUnit(history, exercise.unit || "lb");
@@ -4868,10 +4994,27 @@ var TrainEngine = (() => {
     const declared = exercise.kind;
     const kind = declared || (all.length ? entryKind(all[all.length - 1]) : DEFAULT_SET_KIND);
     const sessions = declared ? all.filter((entry) => entryKind(entry) === kind) : all;
-    if (kind !== "reps_weight") return suggestNonLoad(kind, sessions, exercise);
+    const assisted = exercise.assisted === true || (sessions[sessions.length - 1]?.sets || []).some((set) => set && set.assisted);
+    const target = targetFor(kind, assisted, exercise.target);
+    if (!target.progressed) {
+      return {
+        kind,
+        progressed: null,
+        weight: null,
+        reps: null,
+        seconds: null,
+        metres: null,
+        basis: "none",
+        estimated: false,
+        reason: "no next target \u2014 this one is logged and counts toward your training, and nothing about it is meant to go up"
+      };
+    }
+    const { measure, direction } = target.progressed;
+    if (measure !== "load" && measure !== "assistance") return suggestMeasure(kind, sessions, exercise, target);
     const answer = suggestLoad(sessions, exercise, now);
     return {
-      kind: "reps_weight",
+      kind,
+      progressed: answer.basis === "unknown" ? null : { measure, value: answer.weight, unit: exercise.unit || "lb", direction },
       weight: answer.weight,
       reps: answer.reps,
       seconds: null,

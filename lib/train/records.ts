@@ -12,6 +12,8 @@
  * UNITS: pounds throughout.
  */
 
+import type { MeasureName } from './measures'
+import { beats, bestEffort, targetFor, type ExerciseTarget, type FixedValues } from './target'
 import { readableEntries,
   DEFAULT_SET_KIND,
   isWorkingSet,
@@ -167,6 +169,11 @@ export interface PRCandidate {
   amrap?: boolean
   warmup?: boolean
   fail?: boolean
+  /**
+   * What the exercise holds fixed and improves, when it declares it.
+   * Absent means whatever its kind has always progressed.
+   */
+  target?: Partial<ExerciseTarget> | null
 }
 
 export interface PRResult {
@@ -224,6 +231,44 @@ function shiftDays(ms: number, delta: number): string {
   return dateKey(d.getTime())
 }
 
+const RECORD_OF = {
+  reps: { kind: 'reps', unit: 'reps' },
+  duration: { kind: 'time', unit: 's' },
+  distance: { kind: 'distance', unit: 'm' },
+} as const
+
+/**
+ * A record on a measure that is not a load: better than every comparable
+ * effort, whichever way better runs. There must be an effort to beat. A
+ * first 5k is not a record, and neither is a 5k faster than a 10k.
+ */
+function measureRecord(
+  history: HistoryEntry[],
+  candidate: PRCandidate,
+  kind: SetKind,
+  target: ExerciseTarget,
+  opts: BestOptions,
+): PRResult {
+  const { measure, direction } = target.progressed!
+  const offered: Partial<Record<MeasureName, number>> = {
+    load: candidate.weight, reps: candidate.reps, duration: candidate.seconds, distance: candidate.metres,
+  }
+  const value = offered[measure] || 0
+  if (value <= 0) return NO_PR
+
+  const against: FixedValues = {}
+  for (const held of target.fixed) if (offered[held] != null) against[held] = offered[held]
+
+  let best: number | null = null
+  for (const entry of readableEntries(history)) {
+    if (!eligible(entry, opts)) continue
+    const effort = bestEffort(entry, target, { against, kind })
+    if (effort && (best == null || beats(effort.value, best, direction))) best = effort.value
+  }
+  if (best == null || !beats(value, best, direction)) return NO_PR
+  return { ...RECORD_OF[measure as keyof typeof RECORD_OF], scope: 'all-time', e1rm: null }
+}
+
 /**
  * What kind of record, if any, this set just set.
  *
@@ -243,26 +288,16 @@ export function classifyPR(
   const base: BestOptions = { excludeDate: today }
   const kind = candidate.kind || DEFAULT_SET_KIND
 
-  /* Kinds with no load have no estimated 1RM — only their own unit.
-     Nothing here compares a weight magnitude, so none of it needs the
-     unit normalization below. */
-  if (kind === 'time') {
-    const best = bestBy(history, topWorkingSeconds, base)
-    const value = candidate.seconds || 0
-    if (best > 0 && value > best) return { kind: 'time', scope: 'all-time', e1rm: null, unit: 's' }
-    return NO_PR
-  }
-  if (kind === 'distance' || kind === 'time_distance') {
-    const best = bestBy(history, topWorkingMetres, base)
-    const value = candidate.metres || 0
-    if (best > 0 && value > best) return { kind: 'distance', scope: 'all-time', e1rm: null, unit: 'm' }
-    return NO_PR
-  }
-  if (kind === 'reps_only') {
-    const best = bestBy(history, topWorkingReps, base)
-    const value = candidate.reps || 0
-    if (best > 0 && value > best) return { kind: 'reps', scope: 'all-time', e1rm: null, unit: 'reps' }
-    return NO_PR
+  const target = targetFor(kind, candidate.assisted === true, candidate.target)
+  /* Nothing to beat: a game of basketball has no record to set. */
+  if (!target.progressed) return NO_PR
+
+  /* A belt on a pull-up is a load, and more of it is a record even though
+     the next target is reps. Only a declaration overrides that. */
+  const belted = kind === 'weighted_bodyweight' && !candidate.target
+  const { measure } = target.progressed
+  if (measure !== 'load' && measure !== 'assistance' && !belted && !candidate.assisted) {
+    return measureRecord(history, candidate, kind, target, base)
   }
 
   /* From here, every comparison is a weight magnitude, so the history is

@@ -1,5 +1,6 @@
 export * from './units'
 export * from './measures'
+export * from './target'
 export * from './resample'
 export * from './liftweeks'
 export * from './transfer'

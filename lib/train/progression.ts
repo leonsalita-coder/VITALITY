@@ -16,14 +16,14 @@
  * anywhere in this system and none is introduced here.
  */
 
-export type ProgressionBasis = 'clean' | 'miss' | 'deload' | 'layoff' | 'new' | 'amrap' | 'unknown'
+export type ProgressionBasis = 'clean' | 'miss' | 'deload' | 'layoff' | 'new' | 'amrap' | 'unknown' | 'none'
 
 /** How weight can physically be added to this movement. */
 export type LoadingStyle = 'barbell' | 'dumbbell' | 'stack' | 'free'
 
 import {
-  DEFAULT_SET_KIND, entryKind, normalizeHistoryUnit, rangeSets, setReps, setWeight, topWorkingMetres,
-  topWorkingReps, topWorkingSeconds, topWorkingWeight, workingRpe, workingSets,
+  DEFAULT_SET_KIND, entryKind, normalizeHistoryUnit, rangeSets, setReps, setWeight, topWorkingWeight,
+  workingRpe, workingSets,
   type HistoryEntry, type HistorySet, type SetKind, type WeightUnit,
 } from './sets'
 import { deloadPlan, DELOAD_HOLD_SESSIONS as DELOAD_HOLD, type DeloadRecord } from './deload'
@@ -32,6 +32,9 @@ import type { DistanceUnit, MeasureName, MeasureUnit } from './measures'
 import { snapToLoadable, DEFAULT_BAR_LB, type PlateConfig } from './plates'
 import type { TrainingAge } from './onboarding'
 import { amrapSignal } from './amrap'
+import {
+  beats, bestEffort, fixedValues, targetFor, type Direction, type ExerciseTarget,
+} from './target'
 
 export type { HistoryEntry, HistorySet }
 
@@ -90,6 +93,11 @@ export interface ProgressionExercise {
   incrementSeconds?: number
   /** Metres added to a distance movement after a clean session. */
   incrementMetres?: number
+  /**
+   * What this exercise holds fixed and what it is trying to improve.
+   * Absent means whatever its kind has always progressed.
+   */
+  target?: Partial<ExerciseTarget> | null
   /** The unit its distance is planned in. Absent means metres. */
   distanceUnit?: DistanceUnit
   /**
@@ -131,6 +139,15 @@ interface LoadSuggestion {
  */
 export interface Suggestion {
   kind: SetKind
+  /**
+   * The answer: the one measure this exercise improves, what to aim for,
+   * and which way is better. Null when nothing progresses, or when there is
+   * no honest number to give yet; `basis` says which.
+   *
+   * The four fields below are the same prescription laid out per measure,
+   * including what is held fixed, for filling in a form.
+   */
+  progressed: { measure: MeasureName; value: number; unit: MeasureUnit; direction: Direction } | null
   weight: number | null
   reps: number | null
   seconds: number | null
@@ -731,76 +748,94 @@ function suggestLoad(
   }
 }
 
+/** The next step on a measure that is not a load. */
+function stepOn(measure: MeasureName, exercise: ProgressionExercise): number {
+  if (measure === 'reps') return 1
+  if (measure === 'duration') return exercise.incrementSeconds || DEFAULT_SECONDS_STEP
+  return exercise.incrementMetres || DEFAULT_METRES_STEP
+}
+
 /**
- * Progression for the kinds that are not measured in pounds.
+ * Progression for everything that is not a load.
  *
- * A plank gains seconds, a carry gains metres, bodyweight work gains reps.
- * Suggesting a weight for any of them would be meaningless.
+ * A plank gains seconds, a carry gains metres, a 5k loses them. The rules
+ * are the same for all of them: hold after a miss or a worse session, and
+ * otherwise take one step in the direction that counts as better.
  */
-function suggestNonLoad(
+function suggestMeasure(
   kind: SetKind,
   sessions: HistoryEntry[],
   exercise: ProgressionExercise,
+  target: ExerciseTarget,
 ): Suggestion {
+  const { measure, direction } = target.progressed!
+  const unit: MeasureUnit = measure === 'reps' ? 'reps' : measure === 'duration' ? 's' : 'm'
+  const say = (value: number) => describeMeasure(measure, value, unit)
+  const step = stepOn(measure, exercise)
+  const sign = direction === 'lower' ? '−' : '+'
+
   const real = sessions.filter((entry) => workingSets(entry).length > 0)
-  /* bodyweight and weighted_bodyweight are rep-counted, same as reps_only
-     — only time and distance/time_distance actually measure anything else.
-     Falling through to the metres reading here was the bug: a push-up's
-     first suggestion read "starting at 10m". */
-  const repCounted = kind === 'reps_only' || kind === 'bodyweight' || kind === 'weighted_bodyweight'
-  const read = repCounted ? topWorkingReps : kind === 'time' ? topWorkingSeconds : topWorkingMetres
-  const unit = repCounted ? ' reps' : kind === 'time' ? 's' : 'm'
-  const step =
-    repCounted
-      ? 1
-      : kind === 'time'
-        ? exercise.incrementSeconds || DEFAULT_SECONDS_STEP
-        : exercise.incrementMetres || DEFAULT_METRES_STEP
+  const last = real[real.length - 1]
+  /* What the latest effort held constant is what the next one will. */
+  const lastBest = last && bestEffort(last, target)
+  const against = lastBest ? fixedValues(last, lastBest.set, target) : {}
 
-  const put = (value: number, basis: ProgressionBasis, reason: string, estimated = false): Suggestion => ({
-    kind,
-    weight: null,
-    reps: repCounted ? value : null,
-    seconds: kind === 'time' || kind === 'time_distance' ? value : null,
-    metres: kind === 'distance' || kind === 'time_distance' ? value : null,
-    basis,
-    estimated,
-    reason,
-  })
+  const put = (value: number | null, basis: ProgressionBasis, reason: string, estimated = false): Suggestion => {
+    const at = (m: MeasureName) => (m === measure ? value : against[m] ?? null)
+    return {
+      kind,
+      progressed: value ? { measure, value, unit, direction } : null,
+      weight: at('load'),
+      reps: at('reps'),
+      seconds: at('duration'),
+      metres: at('distance'),
+      basis,
+      estimated,
+      reason,
+    }
+  }
 
-  if (!real.length) {
-    /* Rep-counted kinds have the same overloaded-zero problem a loaded
-       lift does: a stranger's first rep count is exactly as unknown as
-       their first working weight, so this is not a measurement either —
-       ask, same as the no-equipment-default case in suggestLoad, rather
-       than invent a number and call it a suggestion. Time and distance
-       kinds (a plank, a sprint) keep their existing step-sized default —
-       out of scope here; nothing named this a problem for them. */
-    if (repCounted) {
+  if (!lastBest) {
+    /* A stranger's first rep count is as unknown as their first working
+       weight, so ask rather than invent one. */
+    if (measure === 'reps') {
       return put(
         0, 'unknown',
         "no reps on record yet — do as many clean reps as you can, and we'll tune from there",
         true,
       )
     }
-    return put(step, 'new', `starting at ${step}${unit} — first time logging this`)
+    /* Nor is there a small safe time to start a race from: the smallest
+       number is the hardest one. */
+    if (direction === 'lower') {
+      return put(null, 'unknown', "nothing on record yet — do one at a steady effort, and we'll tune from there", true)
+    }
+    return put(step, 'new', `starting at ${say(step)} — first time logging this`)
   }
-  const last = real[real.length - 1]
-  const current = read(last)
+
+  const current = lastBest.value
   const sets = workingSets(last).length
 
   if ((last.sets || []).some((set) => set.fail)) {
-    return put(current, 'miss', `holding at ${current}${unit} — missed the last set`)
+    return put(current, 'miss', `holding at ${say(current)} — missed the last set`)
   }
-  const previous = real.length > 1 ? read(real[real.length - 2]) : 0
-  /* `> 0` and `>= 0` are equivalent here: previous is 0 only when there
-     is no earlier session, and `current < 0` is unreachable for a count
-     of reps, seconds or metres. Mutation testing reports that flip as a
-     permanent survivor — an equivalent mutation, not a gap. */
-  if (previous > 0 && current < previous) {
-    return put(current, 'miss', `holding at ${current}${unit} — down from ${previous}${unit} last time`)
+  /* The last time it was done on the same terms, not simply the last time. */
+  let previous: number | null = null
+  for (let i = real.length - 2; i >= 0 && previous == null; i--) {
+    previous = bestEffort(real[i], target, { against })?.value ?? null
   }
-  return put(current + step, 'clean', `+${step}${unit} — clean ${sets}×${current}${unit} last time`)
+  if (previous != null && beats(previous, current, direction)) {
+    const moved = direction === 'lower' ? 'up' : 'down'
+    return put(current, 'miss', `holding at ${say(current)} — ${moved} from ${say(previous)} last time`)
+  }
+  const next = snap(measure, direction === 'lower' ? current - step : current + step, exercise)
+  if (!beats(next, current, direction) || next <= 0) {
+    return put(current, 'clean', `holding at ${say(current)} — no smaller step to take from here`)
+  }
+  return put(
+    next, 'clean',
+    `${sign}${say(tidy(Math.abs(next - current)))} — clean ${sets}×${say(current)} last time`,
+  )
 }
 
 /**
@@ -817,7 +852,7 @@ export function suggestTarget(
 ): Suggestion {
   /* The one normalization pass, at the top, before anything else reads a
      weight. Everything from here down — kind filtering, suggestLoad,
-     suggestNonLoad, every step and snap calculation — reads rows that
+     suggestMeasure, every step and snap calculation — reads rows that
      already agree; none of it converts. A row with no unit at all is
      'lb', the same migration readableEntries applies. */
   const agreeing = normalizeHistoryUnit(history, exercise.unit || 'lb')
@@ -836,11 +871,28 @@ export function suggestTarget(
   const kind: SetKind = declared || (all.length ? entryKind(all[all.length - 1]) : DEFAULT_SET_KIND)
   const sessions = declared ? all.filter((entry) => entryKind(entry) === kind) : all
 
-  if (kind !== 'reps_weight') return suggestNonLoad(kind, sessions, exercise)
+  const assisted = exercise.assisted === true
+    || (sessions[sessions.length - 1]?.sets || []).some((set) => set && set.assisted)
+  const target = targetFor(kind, assisted, exercise.target)
+
+  /* Some things have no next target, and the honest answer is to say so.
+     Inventing one here is the same mistake as a made-up first weight. */
+  if (!target.progressed) {
+    return {
+      kind, progressed: null, weight: null, reps: null, seconds: null, metres: null,
+      basis: 'none', estimated: false,
+      reason: 'no next target — this one is logged and counts toward your training, and nothing about it is meant to go up',
+    }
+  }
+  const { measure, direction } = target.progressed
+  if (measure !== 'load' && measure !== 'assistance') return suggestMeasure(kind, sessions, exercise, target)
 
   const answer = suggestLoad(sessions, exercise, now)
   return {
-    kind: 'reps_weight',
+    kind,
+    progressed: answer.basis === 'unknown'
+      ? null
+      : { measure, value: answer.weight, unit: exercise.unit || 'lb', direction },
     weight: answer.weight,
     reps: answer.reps,
     seconds: null,
