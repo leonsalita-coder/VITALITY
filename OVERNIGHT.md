@@ -86,9 +86,44 @@ invariant — fuzz pinned at 0 **and** the clock setup registered — and seen t
 fail when the setup file is dropped. Full file 69/69; push then passed
 104/104, 2525/2525.
 
-## Step 5 — parallelism test
+## Step 5 — parallelism: same results, but unsafe until the worker leak was fixed
 
-_In progress._
+**Correction.** An earlier, unpushed version of this section said "parallel
+is safe for callsites". That was wrong. It had compared verdicts only, and
+the change it described (`bd6567b`) set no worker limit and left killed runs'
+workers alive. It has been replaced and never reached origin.
+
+**Results are the same.** Two runs at 10 workers and one serial run agreed
+call by call on a 16-call sample (12 killed, 4 survivors, same failure
+counts, no timeouts). That is 16 of ~95 calls; the rest were not compared.
+
+| workers | peak memory | per pass |
+|---|---|---|
+| 1 | 0.7 GB | 84s |
+| 2 | 1.02 GB | 44s |
+| 4 | 1.62 GB | 26s |
+| 6 | 2.18 GB | 21s |
+| 8 | 2.65 GB | 18s |
+| 10 | 3.23 GB (3.3 in the 16-call runs) | 17–18s |
+
+**What made it unsafe.** The Mac panicked and rebooted at 05:05 on
+2026-12-18. Its low-memory reports show about 40 node processes that never
+exited, growing from 40 to 78 GB on an 18 GB machine. When vitest's main
+process dies, its workers do not: each throws while reporting over the
+closed channel, tries to report that, and loops forever, allocating.
+Reproduced with 2 workers: one reached 4.4 GB in 75 seconds. The harness
+signalled only `npx` on a timeout, and nothing when it was killed itself,
+which `mutate.test.ts` does on every push. That this is what crashed the
+machine is inferred from the match, not observed directly.
+
+**Fixed in `13ad583`.** A killed or timed-out run now takes its workers with
+it. `tests/tools/reaping.test.ts` starts runs, kills them, and checks the
+process table; it fails against the old harness, and with each layer of the
+fix disabled.
+
+**Then capped in `73679bb`.** 8 workers by default, configurable with
+`MUTATE_MAX_WORKERS` up to one fewer than the cores, with no unlimited
+setting. Fuzz and mutate stay serial: not measured.
 
 ## Step 7 — rebase ls/unit-rowlevel, verify:full, merge
 
