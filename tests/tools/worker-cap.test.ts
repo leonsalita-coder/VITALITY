@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { resolveWorkers, vitestCommand } from '../../scripts/run-vitest.mjs'
 import vitestConfig from '../../vitest.config'
@@ -11,7 +11,12 @@ import vitestConfig from '../../vitest.config'
  * if every route to leaving it off is closed, so those are what is tested.
  */
 describe('the worker cap', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
   it('is 8 by default, and leaves a core free on a smaller machine', () => {
+    /* Asking for the default while the setting is in use answers with the
+       setting, so whoever lowered it could not push. */
+    vi.stubEnv('MUTATE_MAX_WORKERS', '')
     expect(resolveWorkers(undefined, 11)).toBe(8)
     expect(resolveWorkers('', 11)).toBe(8)
     expect(resolveWorkers(undefined, 64)).toBe(8)
