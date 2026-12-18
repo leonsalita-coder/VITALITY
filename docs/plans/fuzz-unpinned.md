@@ -59,3 +59,17 @@ not before, a clean run is worth recording as a real baseline.
 
 Until then: `fuzz: null` is deliberate. Do not re-pin it from a single
 run's count.
+
+## Resolved — re-pinned at 0 (2026-12-17)
+
+The condition above is met. `tests/helpers/clock.ts` now pins one
+instant (`TEST_NOW`) and one zone (`TZ`, defaulted in `vitest.config.ts`
+without overriding fuzz's per-run zone) in Node and in every JSDOM window
+— the tile's own 30+ wall-clock reads included, which per-file injection
+alone could not have reached. `tests/helpers/clock-pin.test.ts` fails
+loudly if a window ever escapes the pin.
+
+Evidence before re-pinning, not a single run: two consecutive fuzz runs,
+each 0 survivors across all four zones; the full suite identical across
+three runs at the default pin, and green again pinned to Sunday 23:58
+New York (where the local and UTC dates differ). `fuzz: 0`.
