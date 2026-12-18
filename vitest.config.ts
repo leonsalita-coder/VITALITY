@@ -14,7 +14,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
-    setupFiles: ['tests/setup/clock.ts'],
+    globalSetup: ['tests/setup/lifeline-main.ts'],
+    setupFiles: ['tests/setup/lifeline.ts', 'tests/setup/clock.ts'],
     /**
      * One file at a time, deliberately.
      *

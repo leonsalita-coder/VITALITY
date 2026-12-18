@@ -29,11 +29,16 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, readdirSync, mkdtempSync, cpSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { TIMED_OUT, ABANDONED } from './run-vitest.mjs'
 
 const ENGINE_DIR = 'lib/train'
 const TEST_DIR = 'tests/train'
 const TILES = ['public/tiles/train.html', 'tiles-library/train.html']
+
+const SUPERVISOR = fileURLToPath(new URL('./run-vitest.mjs', import.meta.url))
+/* Read once, at the start: if it later changes, the starter has died. */
+const STARTED_BY = process.ppid
 
 /* ---------------------------------------------------------------- *
  * Running tests, and refusing to believe a run that did not happen.
@@ -51,27 +56,36 @@ const TILES = ['public/tiles/train.html', 'tiles-library/train.html']
 function runTests(patterns, expect = {}) {
   let stdout = ''
   try {
-    /* Single-process, deliberately. The harness spawns one `vitest run`
-       per mutation — thousands across a full sweep — and vitest forks a
-       worker per CPU by default. That saturated the machine, and a
-       saturated machine is how a clean module's baseline comes back
-       "1 failing": the abort that stopped two sweeps was resource
-       starvation, not a real red test. Slower per run, and the only
-       version that finishes. */
-    stdout = execFileSync('npx', ['vitest', 'run', '--no-file-parallelism', ...patterns], {
+    /* One worker, deliberately. The harness spawns one `vitest run` per
+       mutation — thousands across a full sweep — and vitest forks a worker
+       per CPU by default. That saturated the machine, and a saturated
+       machine is how a clean module's baseline comes back "1 failing":
+       the abort that stopped two sweeps was resource starvation, not a
+       real red test. Slower per run, and the only version that finishes.
+
+       Started through run-vitest.mjs rather than npx so that a run which
+       is killed, at any level and by any signal, takes its workers along. */
+    const timeoutMs = expect.timeoutMs || 120_000
+    stdout = execFileSync(process.execPath, [SUPERVISOR, '--workers=1', `--timeout=${timeoutMs}`, ...patterns], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...(expect.env || {}) },
+      env: { ...process.env, ...(expect.env || {}), RUN_OWNERS: String(STARTED_BY) },
       /* A mutation can turn a loop condition into a non-terminating one.
          Without a deadline the whole run hangs on it, which reads as the
-         tool being slow rather than the mutation being lethal. */
-      timeout: expect.timeoutMs || 120_000,
+         tool being slow rather than the mutation being lethal. The
+         supervisor enforces it; this is only a backstop behind that. */
+      timeout: timeoutMs + 30_000,
     })
   } catch (err) {
     /* A timeout is a KILLED mutation, not a broken harness: the code no
        longer terminates, which is a behaviour change the suite noticed
        in the most emphatic way available. */
-    if (err && (err.killed || err.code === 'ETIMEDOUT')) {
+    if (err && (err.status === TIMED_OUT || err.killed || err.code === 'ETIMEDOUT')) {
       return { ok: true, failed: 1, suitesFailed: 0, lethal: true, total: 1, fileCount: 1, timedOut: true }
+    }
+    /* The run was stopped because whoever asked for it is gone. It says
+       nothing about the mutation, and must not be scored as if it did. */
+    if (err && err.status === ABANDONED) {
+      return { ok: false, reason: 'abandoned: the process that started this run is gone', failed: 0, total: 0, fileCount: 0 }
     }
     stdout = String(err.stdout || '') + String(err.stderr || '')
   }
