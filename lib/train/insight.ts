@@ -21,6 +21,8 @@
 
 import { analyse, type ExerciseIndex, type Finding, type History } from './analysis'
 import type { TrainingAge } from './onboarding'
+import type { MeasureName, MeasureUnit } from './measures'
+import { describeMeasure } from './progression'
 
 export type SignalKind =
   | 'deload_applied'
@@ -50,9 +52,17 @@ export interface SignalContext {
   /** Records set in this session. */
   records: Array<{ name: string; kind: string; value: number; unit: string }>
   /** Deloads that began as a result of this session. */
-  deloadsApplied: Array<{ name: string; from: number; to: number; kind: string }>
+  deloadsApplied: Array<{
+    name: string
+    from: number
+    to: number
+    kind: string
+    /** What the two numbers are. Absent means pounds, as it always did. */
+    measure?: MeasureName
+    unit?: MeasureUnit
+  }>
   /** Plateaus detected on lifts trained today. */
-  plateaus: Array<{ name: string; sessions: number; weight: number }>
+  plateaus: Array<{ name: string; sessions: number; weight: number; measure?: MeasureName; unit?: MeasureUnit }>
   streak: number
   weeklyTarget: number
   /** Scales the volume bands. Absent means the shipped numbers. */
@@ -120,7 +130,7 @@ export function collectSignals(ctx: SignalContext): Signal[] {
   for (const d of ctx.deloadsApplied || []) {
     signals.push({
       kind: 'deload_applied',
-      text: `${d.name} moved from ${round(d.from)} to ${round(d.to)} lb — ${d.kind === 'intensity' ? 'an' : 'a'} ${d.kind} deload, applied automatically.`,
+      text: `${d.name} moved from ${d.measure ? describeMeasure(d.measure, round(d.from), d.unit) : round(d.from)} to ${describeMeasure(d.measure || 'load', round(d.to), d.unit)} — ${d.kind === 'intensity' ? 'an' : 'a'} ${d.kind} deload, applied automatically.`,
       value: round(d.to),
       estimated: false,
     })
@@ -129,7 +139,7 @@ export function collectSignals(ctx: SignalContext): Signal[] {
   for (const p of ctx.plateaus || []) {
     signals.push({
       kind: 'plateau',
-      text: `${p.name} has been flat at ${round(p.weight)} for ${p.sessions} sessions.`,
+      text: `${p.name} has been flat at ${p.measure ? describeMeasure(p.measure, round(p.weight), p.unit) : round(p.weight)} for ${p.sessions} sessions.`,
       value: round(p.weight),
       estimated: false,
     })

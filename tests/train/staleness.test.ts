@@ -201,3 +201,11 @@ describe('it is one finding, deterministically', () => {
     }))).toBeNull()
   })
 })
+
+describe('a lift that is not meant to go anywhere is not stale', () => {
+  it('says nothing about something with no next target', () => {
+    const customLib = { back_squat: { target: { progressed: null } } }
+    expect(stalenessFor(ctx({ history: { back_squat: flat(30) }, customLib: {} }))).not.toBeNull()
+    expect(stalenessFor(ctx({ history: { back_squat: flat(30) }, customLib }))).toBeNull()
+  })
+})

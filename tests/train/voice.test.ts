@@ -240,3 +240,22 @@ describe('weekly review', () => {
     expect(r.from).toBe(ago(6))
   })
 })
+
+describe('a signal says what its numbers are', () => {
+  const textOf = (over: Partial<SignalContext>) => collectSignals(ctx({ history: {}, ...over })).map((s) => s.text).join(' ')
+
+  it('a deload on a hold is in seconds, and one in kilograms says kg', () => {
+    expect(textOf({ deloadsApplied: [{ name: 'Plank', from: 60, to: 54, kind: 'intensity', measure: 'duration', unit: 's' }] }))
+      .toContain('Plank moved from 60s to 54s')
+    expect(textOf({ deloadsApplied: [{ name: 'Squat', from: 100, to: 90, kind: 'intensity', measure: 'load', unit: 'kg' }] }))
+      .toContain('Squat moved from 100 kg to 90 kg')
+    expect(textOf({ deloadsApplied: [{ name: 'Squat', from: 200, to: 180, kind: 'intensity' }] }))
+      .toContain('Squat moved from 200 to 180 lb')
+  })
+
+  it('so does a plateau', () => {
+    expect(textOf({ plateaus: [{ name: '5k', sessions: 3, weight: 1520, measure: 'duration', unit: 's' }] }))
+      .toContain('5k has been flat at 25:20 for 3 sessions')
+    expect(textOf({ plateaus: [{ name: 'Bench', sessions: 3, weight: 185 }] })).toContain('flat at 185 for 3')
+  })
+})

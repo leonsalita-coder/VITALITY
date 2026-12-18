@@ -392,3 +392,81 @@ describe('assisted work plateaus in the right direction', () => {
     expect(detectPlateau(assistedAt([20, 25, 35, 40]))).not.toBeNull()
   })
 })
+
+describe('a stall on whatever the exercise is trying to improve', () => {
+  const FIVE_K = { fixed: ['distance'], progressed: { measure: 'duration', direction: 'lower' } }
+  const run = (day: string, m: number, s: number): HistoryEntry => ({
+    date: day, kg: 0, sets: [{ kind: 'time_distance', m, s }],
+  })
+  const runs = (...times: number[]) => times.map((s, i) => run(`2026-09-0${i + 1}`, 5000, s))
+
+  it('a 5k getting faster is not a stall', () => {
+    expect(detectPlateau(runs(1600, 1590, 1580, 1570), { target: FIVE_K })).toBeNull()
+  })
+
+  it('a 5k getting slower is, and it says what the number is', () => {
+    expect(detectPlateau(runs(1500, 1510, 1510, 1520), { target: FIVE_K })).toMatchObject({
+      weight: 1520, measure: 'duration', direction: 'lower', kind: 'time_distance', sessions: 3,
+    })
+  })
+
+  it('other distances are not counted, for or against', () => {
+    const mixed = [...runs(1500, 1510, 1510), run('2026-09-05', 10000, 3200), run('2026-09-06', 5000, 1510)]
+    expect(detectPlateau(mixed, { target: FIVE_K })).toMatchObject({ weight: 1510 })
+    expect(detectPlateau([...runs(1500, 1510, 1510), run('2026-09-05', 10000, 3200)], { target: FIVE_K })).toBeNull()
+  })
+
+  it('needs one session more than the window, like a load', () => {
+    expect(detectPlateau(runs(1510, 1510, 1510), { target: FIVE_K })).toBeNull()
+  })
+
+  it('something with no next target cannot be stuck', () => {
+    expect(detectPlateau(stalled)).not.toBeNull()
+    expect(detectPlateau(stalled, { target: { progressed: null } })).toBeNull()
+    expect(nextDeloadState(null, { ...ctx(), target: { progressed: null } }).state).toBe('normal')
+  })
+
+  it('a declared load still knows that reps climbing is progress', () => {
+    const load = { progressed: { measure: 'load', direction: 'higher' } }
+    const climbing = [5, 6, 7, 8].map((r, i) => session(`2026-09-0${i + 1}`, 185, r))
+    expect(detectPlateau(climbing, { target: load })).toBeNull()
+    expect(detectPlateau(stalled, { target: load })).toMatchObject({ weight: 185, measure: 'load' })
+  })
+
+  it('every kind says what it stalled on', () => {
+    const four = (set: object): HistoryEntry[] =>
+      [1, 2, 3, 4].map((d) => ({ date: `2026-09-0${d}`, kg: 0, sets: [set as never] }))
+    const on = (set: object, opts = {}) => {
+      const p = detectPlateau(four(set), opts)!
+      return [p.weight, p.measure, p.direction]
+    }
+    expect(on({ kind: 'time', s: 60 })).toEqual([60, 'duration', 'higher'])
+    expect(on({ kind: 'distance', m: 40 })).toEqual([40, 'distance', 'higher'])
+    expect(on({ w: 30, r: 8, assisted: true })).toEqual([30, 'assistance', 'lower'])
+    expect(on({ kind: 'bodyweight', r: 8 })).toEqual([8, 'reps', 'higher'])
+    // once bodyweight is known the score is a load, and says so
+    expect(on({ kind: 'bodyweight', r: 8 }, { bodyweightLb: 180 })).toEqual([180, 'load', 'higher'])
+    expect(on({ kind: 'time', s: 60 }, { bodyweightLb: 180 })).toEqual([60, 'duration', 'higher'])
+  })
+
+  it('the record carries the measure through to the plan', () => {
+    const history = runs(1500, 1510, 1510, 1520)
+    const at = { history, today: '2026-09-11', recovery: null, rpe: null, sessionLogged: true, target: FIVE_K }
+    const flagged = nextDeloadState(null, at)
+    const deloading = nextDeloadState(flagged, at)
+    expect(flagged).toMatchObject({ state: 'flagged', priorWeight: 1520, measure: 'duration', direction: 'lower' })
+    expect(deloading).toMatchObject({ state: 'deloading', priorWeight: 1520, measure: 'duration', direction: 'lower' })
+    // easing off a 5k is running it slower
+    expect(deloadPlan(deloading).weight!).toBeGreaterThan(1520)
+    expect(deloadPlan({ ...deloading, state: 'reapproach' }).weight!).toBeCloseTo(1600)
+  })
+
+  it('easing off an assisted lift is more help, not less', () => {
+    const record: DeloadRecord = {
+      state: 'deloading', kind: 'intensity', priorWeight: 40, since: '2026-09-10', sessions: 0,
+      confidence: 'measured', measure: 'assistance', direction: 'lower',
+    }
+    expect(deloadPlan(record).weight!).toBeGreaterThan(40)
+    expect(deloadPlan({ ...record, measure: 'load', direction: 'higher' }).weight!).toBeLessThan(40)
+  })
+})

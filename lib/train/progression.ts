@@ -34,6 +34,7 @@ import type { TrainingAge } from './onboarding'
 import { amrapSignal } from './amrap'
 import {
   beats, bestEffort, fixedValues, targetFor, type Direction, type ExerciseTarget,
+  unitFor,
 } from './target'
 
 export type { HistoryEntry, HistorySet }
@@ -413,6 +414,17 @@ function rampWeights(prior: number, days: number, exercise: ProgressionExercise)
   return done >= 0 ? plan.slice(0, done + 1) : plan
 }
 
+/** Why a deloading lift is where it is. One wording for every measure. */
+function deloadReason(record: DeloadRecord, setsFactor: number, at: string): string {
+  if (record.state === 'reapproach') return `back to ${at} — easing out of the deload`
+  if (record.kind === 'volume') {
+    return `holding at ${at} — ${Math.round((1 - setsFactor) * 100)}% fewer sets while recovery catches up`
+  }
+  /* `sessions` absent means the record does not say how far in it is, and
+     a record that does not say is at the start. */
+  return `holding at ${at} — deload, ${(record.sessions ?? 0) + 1} of ${DELOAD_HOLD}`
+}
+
 /**
  * Suggests the next working weight, the rep target, and the one-line reason.
  *
@@ -446,33 +458,12 @@ function suggestLoad(
   const plan = deloadPlan(exercise.deload || null, exercise.trainingAge)
   if (plan.weight != null && exercise.deload) {
     const weight = snap('load', plan.weight, exercise, plan.weight)
-    if (exercise.deload.state === 'reapproach') {
-      return {
-        weight,
-        reps: minReps,
-        basis: 'deload',
-        estimated: false,
-        reason: `back to ${describeMeasure('load', weight, unit)} — easing out of the deload`,
-      }
-    }
-    if (exercise.deload.kind === 'volume') {
-      const cut = Math.round((1 - plan.setsFactor) * 100)
-      return {
-        weight,
-        reps: minReps,
-        basis: 'deload',
-        estimated: false,
-        reason: `holding at ${describeMeasure('load', weight, unit)} — ${cut}% fewer sets while recovery catches up`,
-      }
-    }
     return {
       weight,
       reps: minReps,
       basis: 'deload',
       estimated: false,
-      /* `sessions` absent means the record does not say how far in it
-         is, and a record that does not say is at the start. */
-      reason: `holding at ${describeMeasure('load', weight, unit)} — deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD}`,
+      reason: deloadReason(exercise.deload, plan.setsFactor, describeMeasure('load', weight, unit)),
     }
   }
 
@@ -769,7 +760,7 @@ function suggestMeasure(
   target: ExerciseTarget,
 ): Suggestion {
   const { measure, direction } = target.progressed!
-  const unit: MeasureUnit = measure === 'reps' ? 'reps' : measure === 'duration' ? 's' : 'm'
+  const unit = unitFor(measure)
   const say = (value: number) => describeMeasure(measure, value, unit)
   const step = stepOn(measure, exercise)
   const sign = direction === 'lower' ? '−' : '+'
@@ -793,6 +784,14 @@ function suggestMeasure(
       estimated,
       reason,
     }
+  }
+
+  /* Outranks a clean session here for the same reason it does on a load:
+     progression must not undo a deload one session into it. */
+  const plan = deloadPlan(exercise.deload || null, exercise.trainingAge)
+  if (plan.weight != null && exercise.deload) {
+    const value = snap(measure, plan.weight, exercise)
+    if (value > 0) return put(value, 'deload', deloadReason(exercise.deload, plan.setsFactor, say(value)))
   }
 
   if (!lastBest) {
@@ -885,9 +884,14 @@ export function suggestTarget(
     }
   }
   const { measure, direction } = target.progressed
-  if (measure !== 'load' && measure !== 'assistance') return suggestMeasure(kind, sessions, exercise, target)
+  /* A deload recorded in something else is left over from before the
+     exercise changed, and 54 seconds is not a weight. */
+  const stored = exercise.deload
+  const deload = stored && (!stored.measure || stored.measure === measure) ? { ...stored, direction } : null
+  const asked = { ...exercise, deload }
+  if (measure !== 'load' && measure !== 'assistance') return suggestMeasure(kind, sessions, asked, target)
 
-  const answer = suggestLoad(sessions, exercise, now)
+  const answer = suggestLoad(sessions, asked, now)
   return {
     kind,
     progressed: answer.basis === 'unknown'

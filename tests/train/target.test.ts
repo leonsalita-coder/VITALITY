@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { beats, bestEffort, comparable, targetFor } from '../../lib/train/target'
+import { beats, bestEffort, comparable, declaredTarget, targetFor, unitFor } from '../../lib/train/target'
 import { suggestTarget, type ProgressionExercise } from '../../lib/train/progression'
 import { classifyPR } from '../../lib/train/records'
+import type { DeloadRecord } from '../../lib/train/deload'
 import type { Measures } from '../../lib/train/measures'
 import type { HistoryEntry, SetKind } from '../../lib/train/sets'
 
@@ -183,5 +184,64 @@ describe('something with no next target', () => {
     const candidate = { kind: 'time' as const, seconds: 9999 }
     expect(classifyPR(history, candidate, NOW).kind).toBe('time')
     expect(classifyPR(history, { ...candidate, target: pickup.target }, NOW).kind).toBeNull()
+  })
+})
+
+describe('a deload on a measure that is not a load', () => {
+  const held = [session(1, 'time', secs(60)), session(2, 'time', secs(60))]
+  const deload: DeloadRecord = {
+    state: 'deloading', kind: 'intensity', priorWeight: 60, since: '2026-09-02', sessions: 0,
+    confidence: 'measured', measure: 'duration', direction: 'higher',
+  }
+  const ask = (over: Partial<DeloadRecord> = {}, ex: Partial<ProgressionExercise> = {}) =>
+    suggestTarget(held, { reps: 0, kind: 'time', deload: { ...deload, ...over }, ...ex }, NOW)
+
+  it('eases the hold instead of adding to it', () => {
+    expect(ask()).toMatchObject({
+      basis: 'deload', seconds: 54, weight: null, reason: 'holding at 54s — deload, 1 of 2',
+      progressed: { measure: 'duration', value: 54, unit: 's' },
+    })
+    expect(ask({ kind: 'volume' })).toMatchObject({ seconds: 60, reason: expect.stringContaining('60s — 33% fewer sets') })
+    expect(ask({ state: 'reapproach' })).toMatchObject({ seconds: 57, reason: 'back to 57s — easing out of the deload' })
+  })
+
+  it('a record from before the measure was stored is read in what the lift progresses', () => {
+    const { measure: _m, direction: _d, ...old } = deload
+    expect(suggestTarget(held, { reps: 0, kind: 'time', deload: old }, NOW)).toMatchObject({ basis: 'deload', seconds: 54 })
+  })
+
+  it('a record in another measure is ignored: 60 seconds is not 60 pounds', () => {
+    expect(ask({ measure: 'load' })).toMatchObject({ basis: 'clean', seconds: 65 })
+  })
+
+  it('a race eases off by running slower over the same distance', () => {
+    const races = [run(1, 5000, 1500), run(2, 5000, 1500)]
+    const next = suggestTarget(races, { ...racer, deload: { ...deload, priorWeight: 1500, direction: 'lower' } }, NOW)
+    expect(next).toMatchObject({ basis: 'deload', metres: 5000 })
+    expect(next.seconds!).toBeGreaterThan(1500)
+  })
+})
+
+describe('what a declaration is allowed to say', () => {
+  it('nothing usable is null, and "nothing progresses" is not nothing', () => {
+    expect(declaredTarget(undefined)).toBeNull()
+    expect(declaredTarget('load')).toBeNull()
+    expect(declaredTarget({})).toBeNull()
+    expect(declaredTarget({ progressed: { measure: 'vibes', direction: 'higher' } })).toBeNull()
+    expect(declaredTarget({ progressed: { measure: 'load', direction: 'sideways' } })).toBeNull()
+    expect(declaredTarget({ progressed: null })).toEqual({ fixed: [], recorded: [], progressed: null })
+    expect(declaredTarget({ ...FIVE_K, recorded: ['load'] })).toEqual({ ...FIVE_K, recorded: ['load'] })
+  })
+
+  it('an unusable declaration does not cost a belted pull-up its weight record', () => {
+    const history = [session(1, 'weighted_bodyweight', { load: { value: 25, unit: 'lb' }, reps: { value: 5 } })]
+    const candidate = { kind: 'weighted_bodyweight' as const, weight: 45, reps: 3, target: {} }
+    expect(classifyPR(history, candidate, NOW).kind).not.toBeNull()
+  })
+
+  it('every measure has a unit', () => {
+    expect(['load', 'assistance', 'reps', 'duration', 'distance'].map((m) => unitFor(m as never, 'kg')))
+      .toEqual(['kg', 'kg', 'reps', 's', 'm'])
+    expect(unitFor('load')).toBe('lb')
   })
 })

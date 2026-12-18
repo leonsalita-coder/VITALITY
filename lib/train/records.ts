@@ -13,7 +13,7 @@
  */
 
 import type { MeasureName } from './measures'
-import { beats, bestEffort, targetFor, type ExerciseTarget, type FixedValues } from './target'
+import { beats, bestEffort, declaredTarget, targetFor, type ExerciseTarget, type FixedValues } from './target'
 import { readableEntries,
   DEFAULT_SET_KIND,
   isWorkingSet,
@@ -294,7 +294,7 @@ export function classifyPR(
 
   /* A belt on a pull-up is a load, and more of it is a record even though
      the next target is reps. Only a declaration overrides that. */
-  const belted = kind === 'weighted_bodyweight' && !candidate.target
+  const belted = kind === 'weighted_bodyweight' && !declaredTarget(candidate.target)
   const { measure } = target.progressed
   if (measure !== 'load' && measure !== 'assistance' && !belted && !candidate.assisted) {
     return measureRecord(history, candidate, kind, target, base)

@@ -33,11 +33,16 @@
 
 import { setReps, topWorkingSeconds, topWorkingMetres, topWorkingWeight, workingSets } from './sets'
 import type { HistoryEntry } from './sets'
+import { bestEffort, type ExerciseTarget, type FixedValues } from './target'
+import type { MeasureName } from './measures'
 import type { ProgressionBasis } from './progression'
 import type { ReadinessVerdict } from './readiness'
 
 /** Reps past target that mean the suggestion was too light. */
 export const EASY_MARGIN = 3
+
+/** Share under a target time that means it was too slow a target. */
+const EASY_FASTER = 0.05
 
 /** Scored predictions needed before the feedback may change anything. */
 export const MIN_SCORED_FOR_FEEDBACK = 10
@@ -61,6 +66,11 @@ export interface Prediction {
   /** The deload state it was made under, for breaking accuracy down. */
   deloadState: string | null
   readiness: ReadinessVerdict
+  /**
+   * What the exercise held fixed and was trying to improve. Absent on
+   * predictions older than this field, which are scored as they always were.
+   */
+  target?: ExerciseTarget | null
   /** When it was written. Present so an edited store is detectable. */
   madeAt: number
 }
@@ -86,12 +96,46 @@ export function recordPrediction(store: PredictionStore, prediction: Prediction)
   return true
 }
 
+/**
+ * A time or a distance, in the direction the exercise runs.
+ *
+ * Only efforts over the distance or time that was asked for count: a 10k
+ * does not answer a prediction about a 5k.
+ */
+function scoreMeasure(prediction: Prediction, entry: HistoryEntry, target: ExerciseTarget): Outcome {
+  const { measure, direction } = target.progressed!
+  const asked: Partial<Record<MeasureName, number | null>> = {
+    load: prediction.weight, reps: prediction.reps, duration: prediction.seconds, distance: prediction.metres,
+  }
+  const wanted = asked[measure]
+  if (wanted == null) return 'not_attempted'
+  const against: FixedValues = {}
+  for (const held of target.fixed) {
+    const value = asked[held]
+    if (value != null) against[held] = value
+  }
+  const effort = bestEffort(entry, target, { against })
+  if (!effort) return 'not_attempted'
+  if (direction === 'lower') {
+    if (effort.value > wanted) return 'missed_high'
+    return effort.value <= wanted * (1 - EASY_FASTER) ? 'missed_low' : 'hit'
+  }
+  if (effort.value < wanted) return 'missed_high'
+  const easy = measure === 'duration' ? wanted + EASY_MARGIN * 5 : wanted * 1.2
+  return effort.value >= easy ? 'missed_low' : 'hit'
+}
+
 /** What actually happened against what was predicted. */
 export function scorePrediction(
   prediction: Prediction,
   entry: HistoryEntry | null | undefined,
 ): Outcome {
   if (!entry || entry.off || !workingSets(entry).length) return 'not_attempted'
+
+  const progressed = prediction.target?.progressed
+  if (progressed && (progressed.measure === 'duration' || progressed.measure === 'distance')) {
+    return scoreMeasure(prediction, entry, prediction.target!)
+  }
 
   /* Each kind is judged in its own unit. Comparing a plank's seconds to a
      weight would be the same category error the typed-set work removed
@@ -109,7 +153,12 @@ export function scorePrediction(
 
   const targetWeight = prediction.weight ?? 0
   const targetReps = prediction.reps ?? 0
-  const loaded = topWorkingWeight(entry)
+  /* More help than suggested is the miss when the number is assistance. */
+  if (progressed?.measure === 'assistance') {
+    const helped = bestEffort(entry, prediction.target!)
+    if (helped && helped.value > targetWeight) return 'missed_high'
+  }
+  const loaded = progressed?.measure === 'assistance' ? targetWeight : topWorkingWeight(entry)
 
   /* Loading less than suggested is a miss HIGH: the number asked for was
      more than they were willing or able to put on the bar. */

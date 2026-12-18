@@ -4,6 +4,7 @@ import {
   MIN_SCORED_FOR_FEEDBACK, EASY_MARGIN, type Prediction,
 } from '../../lib/train/predictions'
 import { suggestTarget } from '../../lib/train/progression'
+import { targetFor, type ExerciseTarget } from '../../lib/train/target'
 
 /**
  * Every suggestion is a prediction. Nothing recorded whether it came true.
@@ -240,5 +241,53 @@ describe('the feedback is gated hard', () => {
     expect(acc.total).toBeGreaterThan(MIN_SCORED_FOR_FEEDBACK)
     expect(acc.missedLow).toBeGreaterThan(acc.missedHigh)
     expect(progressionDamping(acc)).toBeNull()
+  })
+})
+
+describe('scored on what the exercise was trying to improve', () => {
+  const FIVE_K: ExerciseTarget = { fixed: ['distance'], progressed: { measure: 'duration', direction: 'lower' }, recorded: [] }
+  const race = (...sets: Array<[number, number]>) => ({
+    date: '2026-09-19', kg: 0, sets: sets.map(([m, s]) => ({ kind: 'time_distance' as const, m, s })),
+  })
+  const asked = pred({ weight: null, reps: null, seconds: 1500, metres: 5000, target: FIVE_K })
+
+  it('a faster 5k than asked is a hit, and a slower one a miss', () => {
+    expect(scorePrediction(asked, race([5000, 1500]))).toBe('hit')
+    expect(scorePrediction(asked, race([5000, 1480]))).toBe('hit')
+    expect(scorePrediction(asked, race([5000, 1510]))).toBe('missed_high')
+    expect(scorePrediction(asked, race([5000, 1425]))).toBe('missed_low')
+  })
+
+  it('a different distance is not an answer to the question', () => {
+    expect(scorePrediction(asked, race([10000, 3300]))).toBe('not_attempted')
+    expect(scorePrediction(asked, race([10000, 3300], [5000, 1490]))).toBe('hit')
+  })
+
+  it('a number that was never given cannot be scored', () => {
+    expect(scorePrediction({ ...asked, seconds: null }, race([5000, 1500]))).toBe('not_attempted')
+  })
+
+  it('holds and carries keep the margins they had', () => {
+    const hold = pred({ weight: null, reps: null, seconds: 60, target: targetFor('time') })
+    const held = (s: number) => ({ date: '2026-09-19', kg: 0, sets: [{ kind: 'time' as const, s }] })
+    expect([59, 60, 74, 75].map((s) => scorePrediction(hold, held(s)))).toEqual(['missed_high', 'hit', 'hit', 'missed_low'])
+    const carry = pred({ weight: null, reps: null, metres: 50, target: targetFor('distance') })
+    const carried = (m: number) => ({ date: '2026-09-19', kg: 0, sets: [{ kind: 'distance' as const, m }] })
+    expect([49, 50, 59, 60].map((m) => scorePrediction(carry, carried(m)))).toEqual(['missed_high', 'hit', 'hit', 'missed_low'])
+  })
+
+  it('less help than suggested is not a miss on an assisted lift', () => {
+    const help = pred({ weight: 40, reps: 8, target: targetFor('reps_weight', true) })
+    const did = (w: number, r: number) => ({ date: '2026-09-19', kg: w, sets: [{ w, r, assisted: true }] })
+    expect(scorePrediction(help, did(30, 8))).toBe('hit')
+    expect(scorePrediction(help, did(40, 8))).toBe('hit')
+    expect(scorePrediction(help, did(50, 8))).toBe('missed_high')
+    expect(scorePrediction(help, did(30, 5))).toBe('missed_high')
+  })
+
+  it('a load carries its target and is scored exactly as before', () => {
+    const target = targetFor('reps_weight')
+    expect(scorePrediction(pred({ target }), entry([{ w: 200, r: 5 }]))).toBe('hit')
+    expect(scorePrediction(pred({ target }), entry([{ w: 185, r: 5 }]))).toBe('missed_high')
   })
 })

@@ -9,10 +9,10 @@
  * Pure and DOM-free.
  */
 
-import { measuresOf, type MeasureName } from './measures'
+import { measuresOf, type MeasureName, type MeasureUnit } from './measures'
 import {
   DEFAULT_SET_KIND, setKind, setMetres, setReps, setSeconds, setWeight, workingSets,
-  type HistoryEntry, type HistorySet, type SetKind,
+  type HistoryEntry, type HistorySet, type SetKind, type WeightUnit,
 } from './sets'
 
 export type Direction = 'higher' | 'lower'
@@ -48,26 +48,31 @@ const listOf = (raw: unknown): MeasureName[] =>
   (Array.isArray(raw) ? raw.filter((m) => MEASURES.includes(m)) : [])
 
 /**
- * The exercise's own declaration, or the one its kind implies.
+ * What an exercise declared for itself, or null when it declared nothing
+ * usable.
  *
  * A declaration that names no measure this engine knows is ignored, not
- * read as null: null is a statement that nothing progresses, and a typo
- * must not be able to make it.
+ * read as "nothing progresses": that is a statement, and a typo must not
+ * be able to make it.
  */
+export function declaredTarget(declared: unknown): ExerciseTarget | null {
+  const own = declared as Partial<ExerciseTarget> | null | undefined
+  if (!own || typeof own !== 'object') return null
+  const rest = { fixed: listOf(own.fixed), recorded: listOf(own.recorded) }
+  if (own.progressed === null) return { ...rest, progressed: null }
+  const p = own.progressed
+  if (!p || !MEASURES.includes(p.measure) || (p.direction !== 'higher' && p.direction !== 'lower')) return null
+  return { ...rest, progressed: { measure: p.measure, direction: p.direction } }
+}
+
+/** The exercise's own declaration, or the one its kind implies. */
 export function targetFor(
   kind: SetKind = DEFAULT_SET_KIND,
   assisted = false,
   declared?: unknown,
 ): ExerciseTarget {
-  const own = declared as Partial<ExerciseTarget> | null | undefined
-  if (own && typeof own === 'object') {
-    const rest = { fixed: listOf(own.fixed), recorded: listOf(own.recorded) }
-    if (own.progressed === null) return { ...rest, progressed: null }
-    const p = own.progressed
-    if (p && MEASURES.includes(p.measure) && (p.direction === 'higher' || p.direction === 'lower')) {
-      return { ...rest, progressed: { measure: p.measure, direction: p.direction } }
-    }
-  }
+  const own = declaredTarget(declared)
+  if (own) return own
   if (kind === 'reps_weight' && assisted) {
     return { fixed: [], progressed: { measure: 'assistance', direction: 'lower' }, recorded: ['reps'] }
   }
@@ -95,6 +100,16 @@ export function measureValue(entry: HistoryEntry, set: HistorySet, measure: Meas
       return held.duration ? setSeconds(set) : null
     case 'distance':
       return held.distance ? setMetres(set) : null
+  }
+}
+
+/** The unit `measureValue` answers in. */
+export function unitFor(measure: MeasureName, weightUnit: WeightUnit = 'lb'): MeasureUnit {
+  switch (measure) {
+    case 'reps': return 'reps'
+    case 'duration': return 's'
+    case 'distance': return 'm'
+    default: return weightUnit
   }
 }
 

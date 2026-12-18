@@ -69,7 +69,7 @@ export interface GoalProjection {
 
 export interface ProjectionOptions {
   /** What the numbers are. Defaults to pounds, like everything else. */
-  unit?: 'lb' | 'seconds' | 'metres'
+  unit?: 'lb' | 'kg' | 'reps' | 'seconds' | 'metres'
 }
 
 function localMidnight(dateStr: string): number {
@@ -84,8 +84,7 @@ function isoOf(ms: number): string {
 }
 
 function unitLabel(unit: ProjectionOptions['unit']): string {
-  if (unit === 'seconds') return 'seconds'
-  if (unit === 'metres') return 'metres'
+  if (unit) return unit
   return 'lb'
 }
 

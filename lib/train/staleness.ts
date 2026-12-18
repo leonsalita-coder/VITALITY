@@ -112,7 +112,9 @@ export function stalenessFor(ctx: StalenessContext): Staleness | null {
     if (weeks < STALE_WEEKS) continue
 
     /* The whole point: still progressing is not a problem. */
-    const plateau = detectPlateau(history[id], {})
+    const plateau = detectPlateau(history[id], {
+      target: (ctx.customLib?.[id] as { target?: unknown } | undefined)?.target,
+    })
     if (!plateau) continue
 
     const sessions: Record<string, number> = {}

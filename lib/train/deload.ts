@@ -16,11 +16,16 @@
  *
  * Pure and DOM-free. Every date is a local YYYY-MM-DD string.
  *
- * UNITS: pounds.
+ * UNITS: none assumed. A stall and the deload it leads to are in whatever
+ * the exercise progresses, and each says which measure that is.
  */
 
-import { entryScore, workingRpe, type HistoryEntry, type SetKind } from './sets'
+import { entryKind, entryScore, workingRpe, workingSets, type HistoryEntry, type SetKind } from './sets'
 import { deloadCut } from './targets'
+import {
+  beats, bestEffort, declaredTarget, fixedValues, targetFor, type Direction, type ExerciseTarget,
+} from './target'
+import type { MeasureName } from './measures'
 import type { TrainingAge } from './onboarding'
 import { amrapTrend } from './amrap'
 import { restTrend } from './timing'
@@ -57,8 +62,15 @@ export type DeloadConfidence = 'measured' | 'inferred'
 export interface DeloadRecord {
   state: DeloadState
   kind: DeloadKind | null
-  /** The working weight to climb back to. */
+  /**
+   * The working value to climb back to. Named for the load it once always
+   * was; `measure` says what it is now.
+   */
   priorWeight: number
+  /** What `priorWeight` measures. Absent on records older than this field. */
+  measure?: MeasureName
+  /** Which way is better, so easing off goes the other way. */
+  direction?: Direction
   /** Date this state was entered. */
   since: string
   /** Sessions logged in this state. */
@@ -84,6 +96,8 @@ export interface DeloadContext {
   excluded?: ExclusionWindow[]
   /** True when a session was logged since the last evaluation. */
   sessionLogged?: boolean
+  /** The exercise's own declared target, when it has one. */
+  target?: unknown
 }
 
 /** Inclusive on both ends — a window the lifter drew around a bad stretch. */
@@ -103,6 +117,9 @@ export interface Plateau {
   /** The stalled value, in the unit this kind measures — lb, seconds,
    *  metres, reps, or pounds of assistance. */
   weight: number
+  /** What `weight` measures, and which way is better. */
+  measure: MeasureName
+  direction: Direction
   kind: SetKind
   cause: PlateauCause
   /** Mean RPE across the window, or null when it was never logged. */
@@ -170,6 +187,35 @@ function readCause(
 }
 
 /**
+ * A stall on a measure the exercise declared for itself.
+ *
+ * Only efforts that held the same things constant are compared, so a 10k
+ * between two 5ks is neither progress nor a decline.
+ */
+function detectDeclaredPlateau(usable: HistoryEntry[], target: ExerciseTarget): Plateau | null {
+  const { measure, direction } = target.progressed!
+  const latest = usable[usable.length - 1]
+  const best = latest && bestEffort(latest, target)
+  if (!best) return null
+  const against = fixedValues(latest, best.set, target)
+  const efforts = usable.flatMap((entry) => {
+    const effort = bestEffort(entry, target, { against })
+    return effort ? [{ entry, value: effort.value }] : []
+  })
+  if (efforts.length < PLATEAU_WINDOW + 1) return null
+  const recent = efforts.slice(-PLATEAU_WINDOW)
+  if (recent.some((e, i) => i > 0 && beats(e.value, recent[i - 1].value, direction))) return null
+  return {
+    sessions: PLATEAU_WINDOW,
+    weight: best.value,
+    measure,
+    direction,
+    kind: entryKind(latest),
+    ...readCause(recent.map((e) => e.entry)),
+  }
+}
+
+/**
  * Weight AND top reps flat-or-down across the window. Needs one session
  * beyond it so a stall is never called from someone's first few attempts,
  * and reads working sets only — a warm-up never proves anything.
@@ -181,11 +227,22 @@ export function detectPlateau(
     /** Lets bodyweight lifts be scored on real load rather than reps. */
     bodyweightLb?: number | null
     bodyweightFactor?: number | null
+    /** The exercise's own declared target, when it has one. */
+    target?: unknown
   } = {},
 ): Plateau | null {
+  const declared = declaredTarget(opts.target)
+  // nothing is meant to go up, so nothing can be stuck
+  if (declared && !declared.progressed) return null
   const usable = (history || []).filter(
     (entry) => entry && !entry.off && !isExcluded(entry.date, opts.excluded),
   )
+  /* A declared load still goes the ordinary way, which knows that reps
+     climbing at the same weight is progress. */
+  const measured = declared?.progressed?.measure
+  if (declared && measured !== 'load' && measured !== 'assistance') {
+    return detectDeclaredPlateau(usable, declared)
+  }
   if (usable.length < PLATEAU_WINDOW + 1) return null
   const recent = usable.slice(-PLATEAU_WINDOW)
   /**
@@ -210,6 +267,7 @@ export function detectPlateau(
       sessions: PLATEAU_WINDOW,
       // reported in the kind's own unit; assisted scores are negated
       weight: Math.abs(last.primary),
+      ...scoredOn(recent[recent.length - 1], last.kind, opts.bodyweightLb),
       kind: last.kind,
       cause,
       rpe,
@@ -218,6 +276,17 @@ export function detectPlateau(
     }
   }
   return null
+}
+
+/** What entryScore's primary number measures for this entry. */
+function scoredOn(
+  entry: HistoryEntry,
+  kind: SetKind,
+  bodyweightLb?: number | null,
+): { measure: MeasureName; direction: Direction } {
+  const bodyweight = kind === 'bodyweight' || kind === 'weighted_bodyweight'
+  if (bodyweight && bodyweightLb) return { measure: 'load', direction: 'higher' }
+  return targetFor(kind, workingSets(entry).some((set) => set.assisted)).progressed!
 }
 
 function addDays(date: string, days: number): string {
@@ -265,7 +334,7 @@ export function nextDeloadState(
   current: DeloadRecord | null,
   ctx: DeloadContext,
 ): DeloadRecord {
-  const plateau = detectPlateau(ctx.history, { excluded: ctx.excluded })
+  const plateau = detectPlateau(ctx.history, { excluded: ctx.excluded, target: ctx.target })
   const record: DeloadRecord =
     current || NORMAL(plateau ? plateau.weight : 0, ctx.today)
 
@@ -296,6 +365,8 @@ export function nextDeloadState(
         kind: flagDx.kind,
         confidence: flagDx.confidence,
         priorWeight: plateau.weight,
+        measure: plateau.measure,
+        direction: plateau.direction,
         since: ctx.today,
         sessions: 0,
       }
@@ -311,6 +382,8 @@ export function nextDeloadState(
         kind,
         confidence,
         priorWeight: plateau.weight,
+        measure: plateau.measure,
+        direction: plateau.direction,
         since: ctx.today,
         sessions: 0,
       }
@@ -341,7 +414,7 @@ export function nextDeloadState(
 }
 
 export interface DeloadPlan {
-  /** Suggested weight, or null when this state does not touch it. */
+  /** Suggested value on the record's measure, or null when this state does not touch it. */
   weight: number | null
   /** Multiplier on the prescribed set count. */
   setsFactor: number
@@ -391,9 +464,12 @@ export function deloadPlan(
   if (!record) return { weight: null, setsFactor: 1 }
   const round = (n: number) => Math.round(n * 100) / 100
   const prior = priorOf(record)
+  /* Easier is less of most things, but more help from a machine and more
+     time over a set distance. */
+  const eased = (n: number, factor: number) => round(record.direction === 'lower' ? n / factor : n * factor)
 
   if (record.state === 'reapproach') {
-    return { weight: prior == null ? null : round(prior * REAPPROACH), setsFactor: 1 }
+    return { weight: prior == null ? null : eased(prior, REAPPROACH), setsFactor: 1 }
   }
   if (record.state !== 'deloading') return { weight: null, setsFactor: 1 }
 
@@ -406,7 +482,7 @@ export function deloadPlan(
   return {
     /* `confidence` absent takes the INFERRED cut, which is the gentler
        one: no recovery data is no evidence for a hard reduction. */
-    weight: prior == null ? null : round(prior * deloadCut(trainingAge, record.confidence ?? 'inferred')),
+    weight: prior == null ? null : eased(prior, deloadCut(trainingAge, record.confidence ?? 'inferred')),
     setsFactor: 1,
   }
 }

@@ -1469,6 +1469,7 @@ var TrainEngine = (() => {
     currentWeekStreak: () => currentWeekStreak,
     dateKey: () => dateKey2,
     daysBetween: () => daysBetween,
+    declaredTarget: () => declaredTarget,
     defaultPlateConfig: () => defaultPlateConfig,
     defaultRepRange: () => defaultRepRange,
     deloadCut: () => deloadCut,
@@ -1611,6 +1612,7 @@ var TrainEngine = (() => {
     transferReadiness: () => transferReadiness,
     transferVerdicts: () => transferVerdicts,
     trimSession: () => trimSession,
+    unitFor: () => unitFor,
     validateSnapshot: () => validateSnapshot,
     volumeRamp: () => volumeRamp,
     warmupRamp: () => warmupRamp,
@@ -2006,16 +2008,18 @@ var TrainEngine = (() => {
   };
   var MEASURES = ["load", "assistance", "reps", "duration", "distance"];
   var listOf = (raw) => Array.isArray(raw) ? raw.filter((m2) => MEASURES.includes(m2)) : [];
-  function targetFor(kind = DEFAULT_SET_KIND, assisted = false, declared) {
+  function declaredTarget(declared) {
     const own = declared;
-    if (own && typeof own === "object") {
-      const rest = { fixed: listOf(own.fixed), recorded: listOf(own.recorded) };
-      if (own.progressed === null) return { ...rest, progressed: null };
-      const p = own.progressed;
-      if (p && MEASURES.includes(p.measure) && (p.direction === "higher" || p.direction === "lower")) {
-        return { ...rest, progressed: { measure: p.measure, direction: p.direction } };
-      }
-    }
+    if (!own || typeof own !== "object") return null;
+    const rest = { fixed: listOf(own.fixed), recorded: listOf(own.recorded) };
+    if (own.progressed === null) return { ...rest, progressed: null };
+    const p = own.progressed;
+    if (!p || !MEASURES.includes(p.measure) || p.direction !== "higher" && p.direction !== "lower") return null;
+    return { ...rest, progressed: { measure: p.measure, direction: p.direction } };
+  }
+  function targetFor(kind = DEFAULT_SET_KIND, assisted = false, declared) {
+    const own = declaredTarget(declared);
+    if (own) return own;
     if (kind === "reps_weight" && assisted) {
       return { fixed: [], progressed: { measure: "assistance", direction: "lower" }, recorded: ["reps"] };
     }
@@ -2036,6 +2040,18 @@ var TrainEngine = (() => {
         return held.duration ? setSeconds(set) : null;
       case "distance":
         return held.distance ? setMetres(set) : null;
+    }
+  }
+  function unitFor(measure, weightUnit = "lb") {
+    switch (measure) {
+      case "reps":
+        return "reps";
+      case "duration":
+        return "s";
+      case "distance":
+        return "m";
+      default:
+        return weightUnit;
     }
   }
   function fixedValues(entry, set, target) {
@@ -2288,7 +2304,7 @@ var TrainEngine = (() => {
     const kind = candidate.kind || DEFAULT_SET_KIND;
     const target = targetFor(kind, candidate.assisted === true, candidate.target);
     if (!target.progressed) return NO_PR;
-    const belted = kind === "weighted_bodyweight" && !candidate.target;
+    const belted = kind === "weighted_bodyweight" && !declaredTarget(candidate.target);
     const { measure } = target.progressed;
     if (measure !== "load" && measure !== "assistance" && !belted && !candidate.assisted) {
       return measureRecord(history, candidate, kind, target, base);
@@ -4285,10 +4301,38 @@ var TrainEngine = (() => {
     }
     return { cause: "programming", rpe: mean5, amrapFalling: false, restCompressing: false };
   }
+  function detectDeclaredPlateau(usable, target) {
+    const { measure, direction } = target.progressed;
+    const latest = usable[usable.length - 1];
+    const best = latest && bestEffort(latest, target);
+    if (!best) return null;
+    const against = fixedValues(latest, best.set, target);
+    const efforts = usable.flatMap((entry) => {
+      const effort = bestEffort(entry, target, { against });
+      return effort ? [{ entry, value: effort.value }] : [];
+    });
+    if (efforts.length < PLATEAU_WINDOW + 1) return null;
+    const recent = efforts.slice(-PLATEAU_WINDOW);
+    if (recent.some((e, i) => i > 0 && beats(e.value, recent[i - 1].value, direction))) return null;
+    return {
+      sessions: PLATEAU_WINDOW,
+      weight: best.value,
+      measure,
+      direction,
+      kind: entryKind(latest),
+      ...readCause(recent.map((e) => e.entry))
+    };
+  }
   function detectPlateau(history, opts = {}) {
+    const declared = declaredTarget(opts.target);
+    if (declared && !declared.progressed) return null;
     const usable = (history || []).filter(
       (entry) => entry && !entry.off && !isExcluded(entry.date, opts.excluded)
     );
+    const measured = declared?.progressed?.measure;
+    if (declared && measured !== "load" && measured !== "assistance") {
+      return detectDeclaredPlateau(usable, declared);
+    }
     if (usable.length < PLATEAU_WINDOW + 1) return null;
     const recent = usable.slice(-PLATEAU_WINDOW);
     const scores = recent.map((entry) => entryScore(entry, {
@@ -4305,6 +4349,7 @@ var TrainEngine = (() => {
         sessions: PLATEAU_WINDOW,
         // reported in the kind's own unit; assisted scores are negated
         weight: Math.abs(last.primary),
+        ...scoredOn(recent[recent.length - 1], last.kind, opts.bodyweightLb),
         kind: last.kind,
         cause,
         rpe,
@@ -4313,6 +4358,11 @@ var TrainEngine = (() => {
       };
     }
     return null;
+  }
+  function scoredOn(entry, kind, bodyweightLb) {
+    const bodyweight = kind === "bodyweight" || kind === "weighted_bodyweight";
+    if (bodyweight && bodyweightLb) return { measure: "load", direction: "higher" };
+    return targetFor(kind, workingSets(entry).some((set) => set.assisted)).progressed;
   }
   function addDays(date, days) {
     const [y, m2, d] = date.split("-").map(Number);
@@ -4342,7 +4392,7 @@ var TrainEngine = (() => {
     confidence: "measured"
   });
   function nextDeloadState(current, ctx) {
-    const plateau = detectPlateau(ctx.history, { excluded: ctx.excluded });
+    const plateau = detectPlateau(ctx.history, { excluded: ctx.excluded, target: ctx.target });
     const record = current || NORMAL(plateau ? plateau.weight : 0, ctx.today);
     switch (record.state) {
       case "normal": {
@@ -4357,6 +4407,8 @@ var TrainEngine = (() => {
           kind: flagDx.kind,
           confidence: flagDx.confidence,
           priorWeight: plateau.weight,
+          measure: plateau.measure,
+          direction: plateau.direction,
           since: ctx.today,
           sessions: 0
         };
@@ -4370,6 +4422,8 @@ var TrainEngine = (() => {
           kind,
           confidence,
           priorWeight: plateau.weight,
+          measure: plateau.measure,
+          direction: plateau.direction,
           since: ctx.today,
           sessions: 0
         };
@@ -4411,8 +4465,9 @@ var TrainEngine = (() => {
     if (!record) return { weight: null, setsFactor: 1 };
     const round12 = (n2) => Math.round(n2 * 100) / 100;
     const prior = priorOf(record);
+    const eased = (n2, factor) => round12(record.direction === "lower" ? n2 / factor : n2 * factor);
     if (record.state === "reapproach") {
-      return { weight: prior == null ? null : round12(prior * REAPPROACH), setsFactor: 1 };
+      return { weight: prior == null ? null : eased(prior, REAPPROACH), setsFactor: 1 };
     }
     if (record.state !== "deloading") return { weight: null, setsFactor: 1 };
     if (record.kind === "volume") {
@@ -4421,7 +4476,7 @@ var TrainEngine = (() => {
     return {
       /* `confidence` absent takes the INFERRED cut, which is the gentler
          one: no recovery data is no evidence for a hard reduction. */
-      weight: prior == null ? null : round12(prior * deloadCut(trainingAge, record.confidence ?? "inferred")),
+      weight: prior == null ? null : eased(prior, deloadCut(trainingAge, record.confidence ?? "inferred")),
       setsFactor: 1
     };
   }
@@ -4695,6 +4750,13 @@ var TrainEngine = (() => {
     const done = plan.indexOf(target);
     return done >= 0 ? plan.slice(0, done + 1) : plan;
   }
+  function deloadReason(record, setsFactor, at) {
+    if (record.state === "reapproach") return `back to ${at} \u2014 easing out of the deload`;
+    if (record.kind === "volume") {
+      return `holding at ${at} \u2014 ${Math.round((1 - setsFactor) * 100)}% fewer sets while recovery catches up`;
+    }
+    return `holding at ${at} \u2014 deload, ${(record.sessions ?? 0) + 1} of ${DELOAD_HOLD_SESSIONS}`;
+  }
   function suggestLoad(history, exercise, now) {
     const sessions = realSessions(history);
     const last = sessions.length ? sessions[sessions.length - 1] : null;
@@ -4704,33 +4766,12 @@ var TrainEngine = (() => {
     const plan = deloadPlan(exercise.deload || null, exercise.trainingAge);
     if (plan.weight != null && exercise.deload) {
       const weight = snap("load", plan.weight, exercise, plan.weight);
-      if (exercise.deload.state === "reapproach") {
-        return {
-          weight,
-          reps: minReps,
-          basis: "deload",
-          estimated: false,
-          reason: `back to ${describeMeasure("load", weight, unit)} \u2014 easing out of the deload`
-        };
-      }
-      if (exercise.deload.kind === "volume") {
-        const cut = Math.round((1 - plan.setsFactor) * 100);
-        return {
-          weight,
-          reps: minReps,
-          basis: "deload",
-          estimated: false,
-          reason: `holding at ${describeMeasure("load", weight, unit)} \u2014 ${cut}% fewer sets while recovery catches up`
-        };
-      }
       return {
         weight,
         reps: minReps,
         basis: "deload",
         estimated: false,
-        /* `sessions` absent means the record does not say how far in it
-           is, and a record that does not say is at the start. */
-        reason: `holding at ${describeMeasure("load", weight, unit)} \u2014 deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD_SESSIONS}`
+        reason: deloadReason(exercise.deload, plan.setsFactor, describeMeasure("load", weight, unit))
       };
     }
     if (!last) {
@@ -4929,7 +4970,7 @@ var TrainEngine = (() => {
   }
   function suggestMeasure(kind, sessions, exercise, target) {
     const { measure, direction } = target.progressed;
-    const unit = measure === "reps" ? "reps" : measure === "duration" ? "s" : "m";
+    const unit = unitFor(measure);
     const say = (value) => describeMeasure(measure, value, unit);
     const step = stepOn(measure, exercise);
     const sign = direction === "lower" ? "\u2212" : "+";
@@ -4951,6 +4992,11 @@ var TrainEngine = (() => {
         reason
       };
     };
+    const plan = deloadPlan(exercise.deload || null, exercise.trainingAge);
+    if (plan.weight != null && exercise.deload) {
+      const value = snap(measure, plan.weight, exercise);
+      if (value > 0) return put(value, "deload", deloadReason(exercise.deload, plan.setsFactor, say(value)));
+    }
     if (!lastBest) {
       if (measure === "reps") {
         return put(
@@ -5010,8 +5056,11 @@ var TrainEngine = (() => {
       };
     }
     const { measure, direction } = target.progressed;
-    if (measure !== "load" && measure !== "assistance") return suggestMeasure(kind, sessions, exercise, target);
-    const answer = suggestLoad(sessions, exercise, now);
+    const stored = exercise.deload;
+    const deload = stored && (!stored.measure || stored.measure === measure) ? { ...stored, direction } : null;
+    const asked = { ...exercise, deload };
+    if (measure !== "load" && measure !== "assistance") return suggestMeasure(kind, sessions, asked, target);
+    const answer = suggestLoad(sessions, asked, now);
     return {
       kind,
       progressed: answer.basis === "unknown" ? null : { measure, value: answer.weight, unit: exercise.unit || "lb", direction },
@@ -5113,6 +5162,7 @@ var TrainEngine = (() => {
 
   // lib/train/predictions.ts
   var EASY_MARGIN = 3;
+  var EASY_FASTER = 0.05;
   var MIN_SCORED_FOR_FEEDBACK = 10;
   var POOR_RATE = 0.6;
   var MOSTLY_HIGH = 0.6;
@@ -5124,8 +5174,37 @@ var TrainEngine = (() => {
     store[key] = { ...prediction };
     return true;
   }
+  function scoreMeasure(prediction, entry, target) {
+    const { measure, direction } = target.progressed;
+    const asked = {
+      load: prediction.weight,
+      reps: prediction.reps,
+      duration: prediction.seconds,
+      distance: prediction.metres
+    };
+    const wanted = asked[measure];
+    if (wanted == null) return "not_attempted";
+    const against = {};
+    for (const held of target.fixed) {
+      const value = asked[held];
+      if (value != null) against[held] = value;
+    }
+    const effort = bestEffort(entry, target, { against });
+    if (!effort) return "not_attempted";
+    if (direction === "lower") {
+      if (effort.value > wanted) return "missed_high";
+      return effort.value <= wanted * (1 - EASY_FASTER) ? "missed_low" : "hit";
+    }
+    if (effort.value < wanted) return "missed_high";
+    const easy = measure === "duration" ? wanted + EASY_MARGIN * 5 : wanted * 1.2;
+    return effort.value >= easy ? "missed_low" : "hit";
+  }
   function scorePrediction(prediction, entry) {
     if (!entry || entry.off || !workingSets(entry).length) return "not_attempted";
+    const progressed = prediction.target?.progressed;
+    if (progressed && (progressed.measure === "duration" || progressed.measure === "distance")) {
+      return scoreMeasure(prediction, entry, prediction.target);
+    }
     if (prediction.seconds != null) {
       const held = topWorkingSeconds(entry);
       if (held >= prediction.seconds + EASY_MARGIN * 5) return "missed_low";
@@ -5138,7 +5217,11 @@ var TrainEngine = (() => {
     }
     const targetWeight = prediction.weight ?? 0;
     const targetReps = prediction.reps ?? 0;
-    const loaded = topWorkingWeight(entry);
+    if (progressed?.measure === "assistance") {
+      const helped = bestEffort(entry, prediction.target);
+      if (helped && helped.value > targetWeight) return "missed_high";
+    }
+    const loaded = progressed?.measure === "assistance" ? targetWeight : topWorkingWeight(entry);
     if (loaded < targetWeight) return "missed_high";
     const reps = workingSets(entry).map(setReps);
     const lowest = reps.length ? Math.min(...reps) : 0;
@@ -5315,7 +5398,9 @@ var TrainEngine = (() => {
     for (const id of ids) {
       const weeks = weeksInRotation(history[id], ctx.now);
       if (weeks < STALE_WEEKS) continue;
-      const plateau = detectPlateau(history[id], {});
+      const plateau = detectPlateau(history[id], {
+        target: ctx.customLib?.[id]?.target
+      });
       if (!plateau) continue;
       const sessions = {};
       for (const other of ids) sessions[other] = realSessions2(history[other]).length;
@@ -5889,8 +5974,7 @@ var TrainEngine = (() => {
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   }
   function unitLabel(unit) {
-    if (unit === "seconds") return "seconds";
-    if (unit === "metres") return "metres";
+    if (unit) return unit;
     return "lb";
   }
   function slopePerDay(points) {
@@ -6675,7 +6759,7 @@ var TrainEngine = (() => {
     for (const d of ctx.deloadsApplied || []) {
       signals.push({
         kind: "deload_applied",
-        text: `${d.name} moved from ${round9(d.from)} to ${round9(d.to)} lb \u2014 ${d.kind === "intensity" ? "an" : "a"} ${d.kind} deload, applied automatically.`,
+        text: `${d.name} moved from ${d.measure ? describeMeasure(d.measure, round9(d.from), d.unit) : round9(d.from)} to ${describeMeasure(d.measure || "load", round9(d.to), d.unit)} \u2014 ${d.kind === "intensity" ? "an" : "a"} ${d.kind} deload, applied automatically.`,
         value: round9(d.to),
         estimated: false
       });
@@ -6683,7 +6767,7 @@ var TrainEngine = (() => {
     for (const p of ctx.plateaus || []) {
       signals.push({
         kind: "plateau",
-        text: `${p.name} has been flat at ${round9(p.weight)} for ${p.sessions} sessions.`,
+        text: `${p.name} has been flat at ${p.measure ? describeMeasure(p.measure, round9(p.weight), p.unit) : round9(p.weight)} for ${p.sessions} sessions.`,
         value: round9(p.weight),
         estimated: false
       });
@@ -8194,21 +8278,24 @@ function sessionRpe(e){
 }
 /* Plain-language status for a lift's deload state, reusing the engine's
    own vocabulary rather than inventing a second set of words. */
-function deloadExplain(dl){
+function deloadExplain(dl, e){
   if(!dl) return '';
+  /* A record older than the field is in whatever the lift progresses. */
+  const measure = dl.measure || shownFor(e).measure;
   if(dl.state==='flagged') return 'Stalled — watching one more session before doing anything.';
   if(dl.state==='deloading'){
     const plan=TrainEngine.deloadPlan(dl, trainingAge());
     return dl.kind==='volume'
-      ? 'Deloading: same weight, fewer sets, while recovery catches up.'
-      : 'Deloading: holding '+plan.weight+' '+STATE.unit+' ('+(dl.confidence==='inferred'?'no recovery data, so a gentle cut':'measured')+').';
+      ? 'Deloading: same '+(isLoadMeasure(measure)?'weight':'target')+', fewer sets, while recovery catches up.'
+      : 'Deloading: holding '+sayMeasure(measure, plan.weight)+' ('+(dl.confidence==='inferred'?'no recovery data, so a gentle cut':'measured')+').';
   }
-  if(dl.state==='reapproach') return 'Easing back up toward '+dl.priorWeight+' '+STATE.unit+'.';
+  if(dl.state==='reapproach') return 'Easing back up toward '+sayMeasure(measure, dl.priorWeight)+'.';
   return '';
 }
 function plateauFor(e){
   return TrainEngine.detectPlateau(histFor(e).filter(x=>!x.off), Object.assign(plateauOptsFor(), {
     bodyweightLb: bodyweightOn(today), bodyweightFactor: bodyweightFactorFor(e),
+    target: declaredTargetFor(e),
   }));
 }
 /* ---- recovery cross-reference: Vitals is a whitelisted cross-tile read
@@ -8312,8 +8399,9 @@ async function buildInsightContext(session){
       lines.push('PLATEAU ('+e.name+'): '+TrainEngine.plateauAdvice(plateau));
     }
     if(h.length>=2){
-      const delta=r1(h[h.length-1].kg-h[0].kg);
-      lines.push('- '+e.name+': '+h.length+' sessions on record, '+(delta>=0?'+':'')+delta+' '+STATE.unit+' over that span, '+misses+' missed set(s) today'+pr+(plateau?' — PLATEAU: weight and reps flat for the last '+plateau.sessions+' sessions at '+plateau.weight+' '+STATE.unit+'.':'.'));
+      const sh=shownFor(e), hv=shownRows(e, h);
+      const delta=hv.length?r1(hv[hv.length-1].v-hv[0].v):0;
+      lines.push('- '+e.name+': '+h.length+' sessions on record, '+sayChange(sh.measure, delta)+' over that span'+(sh.direction==='lower'?' (lower is better)':'')+', '+misses+' missed set(s) today'+pr+(plateau?' — PLATEAU: '+(plateau.measure==='load'?'weight and reps':plateau.measure)+' flat for the last '+plateau.sessions+' sessions at '+sayMeasure(plateau.measure, r1(plateau.weight))+'.':'.'));
     } else {
       lines.push('- '+e.name+': first time logging this, '+misses+' missed set(s) today'+pr+'.');
     }
@@ -8394,6 +8482,7 @@ function advanceDeloads(session, recoveryAvg){
     rpe: sessionRpe(e),
     excluded: STATE.deloadExclusions||[],
     sessionLogged: true,
+    target: declaredTargetFor(e),
   });
 
   /* Lifts not already mid-deload compete for the two available slots. */
@@ -8415,7 +8504,8 @@ function advanceDeloads(session, recoveryAvg){
     STATE.deloadStates[e.id]=next;
     if(cur && cur.state!==next.state && next.state==='deloading'){
       const plan=TrainEngine.deloadPlan(next, trainingAge());
-      if(plan.weight!=null) applied.push({ name:e.name, from:next.priorWeight, to:plan.weight, kind:next.kind });
+      if(plan.weight!=null) applied.push({ name:e.name, from:next.priorWeight, to:plan.weight, kind:next.kind,
+        measure:next.measure, unit:TrainEngine.unitFor(next.measure||'load', weightUnit()) });
     }
   });
   return applied;
@@ -8434,7 +8524,8 @@ function sessionSignalInputs(session){
       }
     });
     const p=plateauFor(e);
-    if(p) plateaus.push({ name:e.name, sessions:p.sessions, weight:p.weight });
+    if(p) plateaus.push({ name:e.name, sessions:p.sessions, weight:p.weight,
+      measure:p.measure, unit:TrainEngine.unitFor(p.measure, weightUnit()) });
     const rows=histFor(e).filter(x=>!x.off);
     if(rows.length===1 && rows[0].date===today) firsts.push(e.name);
   });
@@ -8460,7 +8551,7 @@ async function fetchInsight(session){
       now: Date.now(),
       today,
       records: inputs.records,
-      deloadsApplied: applied.map(a=>({ name:a.name, from:a.from, to:a.to, kind:a.kind })),
+      deloadsApplied: applied.map(a=>({ name:a.name, from:a.from, to:a.to, kind:a.kind, measure:a.measure, unit:a.unit })),
       plateaus: inputs.plateaus,
       streak: currentStreak(),
       ...athleteContext(),
@@ -8640,8 +8731,16 @@ function renderCard(e, session){
   const card=document.createElement('div'); card.className='ex'+(e.collapsed?' collapsed':''); card.dataset.id=e.id;
   const tier = TIER_LABEL[e.tier]||('tier '+e.tier);
   const range = repRangeFor(e);
-  const metaBits = [tier, rx.sets+' × '+(range ? range[0]+'-'+range[1] : rx.reps)];
-  if(e.lastKg!=null) metaBits.push('last '+e.lastKg+' '+STATE.unit);
+  const shown = shownFor(e);
+  /* A rep count is only a prescription for something that counts reps and
+     is meant to reach them. */
+  const counts = shown.direction && shown.measure!=='duration' && shown.measure!=='distance';
+  const metaBits = [tier, counts ? rx.sets+' × '+(range ? range[0]+'-'+range[1] : rx.reps) : rx.sets+(rx.sets===1?' set':' sets')];
+  if(isLoadMeasure(shown.measure)){ if(e.lastKg!=null) metaBits.push('last '+e.lastKg+' '+STATE.unit); }
+  else {
+    const lastShown = shownRows(e, histFor(e).filter(x=>!x.off)).slice(-1)[0];
+    if(lastShown) metaBits.push('last '+sayMeasure(shown.measure, lastShown.v));
+  }
   /* What the state machine is doing to this lift, in its own words. The
      engine already produced the sentence; the card does not compose one. */
   const dl = STATE.deloadStates && STATE.deloadStates[e.id];
@@ -8649,7 +8748,7 @@ function renderCard(e, session){
      row from an older engine may lack the weight the sentence names, and
      half a sentence about somebody's training is worth less than none. */
   const dlTag = dl && dl.state && dl.state!=='normal' && TrainEngine.deloadDescribable(dl)
-    ? '<span class="deloadTag" title="'+escapeHtml(deloadExplain(dl))+'">'+dl.state+'</span>'
+    ? '<span class="deloadTag" title="'+escapeHtml(deloadExplain(dl, e))+'">'+dl.state+'</span>'
     : (e.deload?'<span class="deloadTag">deload</span>':'');
   const meta = metaBits.map(b=>'<span>'+b+'</span>').join('<span class="metaSep">·</span>') + dlTag + (e.group?'<span class="groupTag">superset '+e.group+'</span>':'');
   /* Everything below is a render decision, never a data one: the same
@@ -8893,6 +8992,7 @@ function progressionInputFor(e, rx){
     increment: incrementFor(e),
     kind: kindFor(e),
     assisted: flagFor(e,'assisted'),
+    target: declaredTargetFor(e),
     incrementSeconds: incrementFor(e,'incrementSeconds'),
     incrementMetres: incrementFor(e,'incrementMetres'),
     deload: (STATE.deloadStates && STATE.deloadStates[e.id]) || null,
@@ -8901,6 +9001,61 @@ function progressionInputFor(e, rx){
        which is the common case and means nothing changes. */
     damping: TrainEngine.progressionDamping(accuracyNow()),
   };
+}
+/* ---- what a lift is trying to improve -------------------------------
+   Its own declaration when it has one, otherwise what its kind has always
+   progressed. Everything that ranks, charts or words a lift's numbers asks
+   here, so a plank is never shown in pounds and a faster 5k is never shown
+   as a decline. */
+function declaredTargetFor(e){
+  const info = STATE.customLib && STATE.customLib[e.id];
+  return (info && info.target) || null;
+}
+function targetOf(e){
+  return TrainEngine.targetFor(kindFor(e), flagFor(e,'assisted'), declaredTargetFor(e));
+}
+/* The measure to put on screen. `direction` is null for a lift nothing is
+   meant to improve: its numbers are still worth seeing, and none of them
+   is a best. */
+function shownFor(e){
+  const t = targetOf(e);
+  if(t.progressed) return { measure:t.progressed.measure, direction:t.progressed.direction, target:t };
+  const measure = t.recorded[0] || TrainEngine.targetFor(kindFor(e)).progressed.measure;
+  return { measure, direction:null,
+    target:{ fixed:[], recorded:[], progressed:{ measure, direction:'higher' } } };
+}
+function isLoadMeasure(m){ return m==='load' || m==='assistance'; }
+function sayMeasure(measure, v){
+  return TrainEngine.describeMeasure(measure, v, TrainEngine.unitFor(measure, weightUnit()));
+}
+/* A change, signed, in the measure's own unit. */
+function sayChange(measure, d){
+  return isLoadMeasure(measure) ? (d>=0?'+':'')+d+' '+STATE.unit : (d>=0?'+':'-')+sayMeasure(measure, Math.abs(d));
+}
+/* These rows with `v`, the number this lift is read by. A load keeps the
+   row's own working weight. Anything else is the best effort on the terms
+   of the latest one, so a 10k never appears as a very slow 5k; a row with
+   no such effort is left out. */
+function shownRows(e, rows){
+  const shown = shownFor(e);
+  if(isLoadMeasure(shown.measure)) return rows.map(s=>Object.assign({}, s, { v:s.kg }));
+  let against;
+  for(let i=rows.length-1; i>=0 && !against; i--){
+    const best = rows[i].off ? null : TrainEngine.bestEffort(rows[i], shown.target);
+    if(best) against = TrainEngine.fixedValues(rows[i], best.set, shown.target);
+  }
+  return rows.map(s=>{
+    const best = s.off ? null : TrainEngine.bestEffort(s, shown.target, { against });
+    return Object.assign({}, s, { v: best ? best.value : null });
+  }).filter(s=>s.v!=null);
+}
+/* The best of them, or null when nothing here is ranked. */
+function bestShown(e, rows){
+  const dir = shownFor(e).direction;
+  if(!rows.length || !dir) return null;
+  /* An assisted lift has always been shown by its heaviest row. */
+  const down = dir==='lower' && shownFor(e).measure!=='assistance';
+  return rows.reduce((b,s)=>((down ? s.v<b.v : s.v>b.v) || (s.v===b.v && topReps(s)>topReps(b))) ? s : b);
 }
 /** Options every plateau read shares — currently the exclusion windows. */
 function plateauOptsFor(){
@@ -8923,6 +9078,7 @@ function prCandidateFor(e, idx){
        catalog authors this; a lift it has never heard of keeps the
        estimate, which is what every stored row already assumes. */
     e1rmValid: e1rmValidFor(e),
+    target: declaredTargetFor(e),
   };
 }
 /** Whether an estimated 1RM means anything for this exercise. */
@@ -9006,6 +9162,7 @@ function suggestionKey(e, rx){
     rx.kg, rx.reps, rx.sets,
     JSON.stringify(repRangeFor(e) || null), incrementFor(e), kindFor(e),
     flagFor(e, 'assisted') ? 1 : 0, flagFor(e, 'perSide') ? 1 : 0,
+    JSON.stringify(declaredTargetFor(e)),
     trainingAge() || '',
     dl ? [dl.state, dl.priorWeight, dl.kind, dl.confidence].join(':') : '',
     JSON.stringify(historyBeforeToday(e)),
@@ -9026,7 +9183,8 @@ function suggestionFor(e, rx){
   return SUGGESTIONS[key];
 }
 function recordPredictionFor(e, suggestion){
-  if(!suggestion) return;
+  /* With no number in it there is nothing to be right or wrong about. */
+  if(!suggestion || !suggestion.progressed) return;
   STATE.predictions = STATE.predictions || {};
   STATE.parameterResets = STATE.parameterResets || [];
   STATE.parameterResets = STATE.parameterResets || [];
@@ -9037,6 +9195,7 @@ function recordPredictionFor(e, suggestion){
     reps: suggestion.reps,
     seconds: suggestion.seconds,
     metres: suggestion.metres,
+    target: targetOf(e),
     basis: suggestion.basis,
     deloadState: (STATE.deloadStates && STATE.deloadStates[e.id] && STATE.deloadStates[e.id].state) || null,
     readiness: readiness().verdict,
@@ -9122,7 +9281,7 @@ function pillInputsFor(e, kind, pre, bumped){
   if(kind==='time') return num('sec',pre.seconds,'Seconds')+unit('s');
   if(kind==='distance') return num('met',pre.metres,'Metres')+unit('m');
   if(kind==='time_distance') return num('met',pre.metres,'Metres')+unit('m')+times+num('sec',pre.seconds,'Seconds')+unit('s');
-  if(kind==='reps_only') return num('r',pre.reps,'Reps')+unit('reps');
+  if(kind==='reps_only' || kind==='bodyweight') return num('r',pre.reps,'Reps')+unit('reps');
   /* What to actually hang on the bar, so the number is not merely correct
      but loadable without doing arithmetic at the rack. */
   const plates = loadingFor(e)==='barbell'
@@ -9199,11 +9358,14 @@ function renderPill(e, rx, idx){
   /* basis 'unknown' means the engine has nothing — no weight, no rep count
      — and said so rather than guessing. Prefilling 0 here would silently
      turn that honesty back into a fake suggestion, the exact bug this
-     exists to close. Leave the field genuinely empty instead. */
-  const prefillKg = s?s.kg:(ramp?ramp.kg:(suggestion&&suggestion.basis==='unknown'?'':((suggestion && suggestion.weight!=null)?suggestion.weight:rx.kg)));
+     exists to close. Leave the field genuinely empty instead. 'none' is
+     the same on purpose: nothing is being asked for, so nothing is
+     filled in. */
+  const blank = !!suggestion && (suggestion.basis==='unknown' || suggestion.basis==='none');
+  const prefillKg = s?s.kg:(ramp?ramp.kg:(blank?'':((suggestion && suggestion.weight!=null)?suggestion.weight:rx.kg)));
   /* tint the input only when the suggestion is an actual step up */
   const bumped = !logged && !!suggestion && suggestion.basis==='clean' && suggestion.weight>0;
-  const prefillR = s?s.reps:(ramp?ramp.reps:(suggestion&&suggestion.basis==='unknown'?'':((suggestion && suggestion.reps!=null)?suggestion.reps:rx.reps)));
+  const prefillR = s?s.reps:(ramp?ramp.reps:(blank?'':((suggestion && suggestion.reps!=null)?suggestion.reps:rx.reps)));
   /* Anticipation beats confetti: if the prefill lands just under the best
      estimated 1RM, say so before the set rather than celebrating after. */
   const nearMiss = logged ? null : TrainEngine.nearMissCue(
@@ -9214,14 +9376,14 @@ function renderPill(e, rx, idx){
   const setK=kindFor(e);
   const row=document.createElement('div'); row.className='pill '+(kind==='failed'?'failed':(kind==='done'?'done':''))+((s&&s.warmup)?' warmup':'')+(logged?'':' tappable');
   let status='done';
-  if(kind==='done'){ const dr=s.reps-rx.reps; if(dr>0) status='done <span class="sub">· +'+dr+'</span>'; else if(dr<0) status='done <span class="sub">· '+s.reps+' reps</span>'; else status='done'; }
+  if(kind==='done'){ const dr=targetOf(e).progressed?s.reps-rx.reps:0; if(dr>0) status='done <span class="sub">· +'+dr+'</span>'; else if(dr<0) status='done <span class="sub">· '+s.reps+' reps</span>'; else status='done'; }
   else if(kind==='failed') status='missed';
   row.innerHTML =
     '<span class="pillIdx">'+(ROMAN[idx]||idx+1)+'</span>'
     + '<span class="pillValue">'+pillInputsFor(e, setK, {
         weight:prefillKg, reps:prefillR,
-        seconds:(s&&s.s!=null)?s.s:(suggestion&&suggestion.seconds!=null?suggestion.seconds:0),
-        metres:(s&&s.m!=null)?s.m:(suggestion&&suggestion.metres!=null?suggestion.metres:0),
+        seconds:(s&&s.s!=null)?s.s:(suggestion&&suggestion.seconds!=null?suggestion.seconds:(blank?'':0)),
+        metres:(s&&s.m!=null)?s.m:(suggestion&&suggestion.metres!=null?suggestion.metres:(blank?'':0)),
         sides: sidesPrefillFor(e, idx, s, prefillKg, prefillR),
       }, bumped)+'</span>'
     + '<span class="pillSpacer"></span>'
@@ -9288,11 +9450,13 @@ function renderPill(e, rx, idx){
       doLog(e, idx, values, false);
       return;
     }
-    if(setK==='reps_weight' || setK==='reps_only'){
+    /* Bodyweight kinds count reps too. They were missing here, so a set of
+       pull-ups was logged with no reps at all. */
+    if(setK==='reps_weight' || setK==='reps_only' || setK==='bodyweight' || setK==='weighted_bodyweight'){
       const reps=Math.round(readNum(row.querySelector('.r')));
       if(!Number.isFinite(reps)||reps<0) return;
       values.reps=reps;
-      if(setK==='reps_weight'){
+      if(setK==='reps_weight' || setK==='weighted_bodyweight'){
         const kg=readNum(row.querySelector('.w'));
         if(!Number.isFinite(kg)||kg<0) return;
         values.kg=kg;
@@ -10517,13 +10681,15 @@ function openForm(e){
 
 /* ---- history popup (the /overload tracker) ----------------------- */
 const RANGES={ W:7, M:30, '3M':90, '6M':180, Y:365, ALL:99999 };
+/* Column heading for whatever a lift is read by. */
+const MEASURE_LABELS = { load:'Weight', assistance:'Weight', reps:'Best', duration:'Time', distance:'Distance' };
 function openHistory(e){
   let active='ALL';
   openPop(popHead('History', e.name)
     + '<div class="range" id="hrange"></div>'
     + '<div class="chart-card"><div class="plot" id="hplot"></div><div class="delta-cap" id="hcap"></div></div>'
     + '<div class="stats" id="hstats"></div>'
-    + '<table class="hist"><thead><tr><th>Date</th><th>Sets</th><th>Reps</th><th>Weight</th><th>Progress</th></tr></thead><tbody id="hbody"></tbody></table>',
+    + '<table class="hist"><thead><tr><th>Date</th><th>Sets</th><th>Reps</th><th>'+MEASURE_LABELS[shownFor(e).measure]+'</th><th>Progress</th></tr></thead><tbody id="hbody"></tbody></table>',
     ()=>{ drawHistory(e, active, v=>{active=v;}); });
 }
 /* ---- segmented control — one shared pill slides under the active
@@ -10569,7 +10735,7 @@ function drawHistory(e, active, setActive){
   renderRangeControl(rangeEl, active, r=>{ setActive(r); drawHistory(e, r, setActive); });
   const all=histFor(e).slice().sort((a,b)=>a.date.localeCompare(b.date));
   const list=all.filter(s=>daysAgo(s.date)<=RANGES[active]);
-  drawChart(e, list, active);
+  drawChart(e, shownRows(e, list), active);
   drawStats(e);
   drawTable(e, all);
 }
@@ -10580,49 +10746,63 @@ function drawChart(e, list, active){
   if(!list.length){ plot.innerHTML='<svg viewBox="0 0 600 240" preserveAspectRatio="none"><text class="xlab" x="300" y="120" text-anchor="middle">log your first session to start the chart</text></svg>'; cap.textContent=''; return; }
   const VB_W=600,VB_H=240,PADL=46,PADR=20,PADT=22,PADB=36;
   const real=list.filter(s=>!s.off), off=list.filter(s=>s.off);
-  const ws=list.map(s=>s.kg);
+  const measure=shownFor(e).measure;
+  const ws=list.map(s=>s.v);
   let lo=Math.max(0,Math.floor(Math.min(...ws)/5)*5-5), hi=Math.ceil(Math.max(...ws)/5)*5+5;
   if(hi-lo<10) hi=lo+10; if((hi-lo)%10!==0) hi+=5;
   const oldestAgo=Math.max(...list.map(s=>daysAgo(s.date)));
   const domain= active==='ALL'? Math.max(oldestAgo,1):Math.max(RANGES[active],1);
   const X=k=>{ const f=Math.min(1,Math.max(0,1-daysAgo(k)/domain)); return PADL+f*(VB_W-PADL-PADR); };
   const Y=kg=>(VB_H-PADB)-(kg-lo)/(hi-lo)*(VB_H-PADB-PADT);
-  const step=(hi-lo)<=30?5:10;
-  const best = real.length? real.reduce((b,s)=>(s.kg>b.kg||(s.kg===b.kg&&topReps(s)>topReps(b)))?s:b) : null;
+  /* Loads keep the grid they had; a 30-minute run would draw hundreds of lines on it. */
+  const step=(hi-lo)<=30?5:(isLoadMeasure(measure)?10:Math.max(10, Math.ceil((hi-lo)/6/5)*5));
+  const best = bestShown(e, real);
   let svgs='<svg viewBox="0 0 '+VB_W+' '+VB_H+'" preserveAspectRatio="none"><defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--mint);stop-opacity:.22"/><stop offset="1" style="stop-color:var(--mint);stop-opacity:0"/></linearGradient></defs>';
   for(let kg=lo;kg<=hi;kg+=step){ svgs+='<line class="grid" x1="'+PADL+'" y1="'+Y(kg)+'" x2="'+(VB_W-PADR)+'" y2="'+Y(kg)+'"/><text class="axis-label" x="'+(PADL-10)+'" y="'+(Y(kg)+4)+'" text-anchor="end">'+kg+'</text>'; }
-  if(real.length){ const pts=real.map(s=>X(s.date)+','+Y(s.kg)); const last=real[real.length-1], first=real[0];
+  if(real.length){ const pts=real.map(s=>X(s.date)+','+Y(s.v)); const last=real[real.length-1], first=real[0];
     if(real.length>1){ svgs+='<path class="area" d="M'+X(first.date)+','+(VB_H-PADB)+' L'+pts.join(' L')+' L'+X(last.date)+','+(VB_H-PADB)+' Z"/><polyline class="line" points="'+pts.join(' ')+'"/>'; } }
   let dotI=0;
-  off.forEach(s=>{ svgs+='<circle class="dot off" style="--i:'+(dotI++)+'" cx="'+X(s.date)+'" cy="'+Y(s.kg)+'" r="5"/>'; });
-  real.forEach(s=>{ svgs+='<circle class="dot'+(best&&s.date===best.date?' best':'')+'" style="--i:'+(dotI++)+'" cx="'+X(s.date)+'" cy="'+Y(s.kg)+'" r="5"/>'; });
+  off.forEach(s=>{ svgs+='<circle class="dot off" style="--i:'+(dotI++)+'" cx="'+X(s.date)+'" cy="'+Y(s.v)+'" r="5"/>'; });
+  real.forEach(s=>{ svgs+='<circle class="dot'+(best&&s.date===best.date?' best':'')+'" style="--i:'+(dotI++)+'" cx="'+X(s.date)+'" cy="'+Y(s.v)+'" r="5"/>'; });
   svgs+='<text class="xlab" x="'+PADL+'" y="'+(VB_H-6)+'" text-anchor="start">'+fmtDate(list[0].date)+'</text><text class="xlab" x="'+(VB_W-PADR)+'" y="'+(VB_H-6)+'" text-anchor="end">today</text></svg>';
   plot.innerHTML=svgs;
-  if(real.length>=2){ const d=r1(real[real.length-1].kg-real[0].kg); cap.innerHTML=(d>=0?'+':'')+d+' '+STATE.unit+' <span class="mu">· '+(active==='ALL'?'all time':'in '+active)+'</span>'; }
+  if(real.length>=2){ const d=r1(real[real.length-1].v-real[0].v); cap.innerHTML=sayChange(measure, d)+' <span class="mu">· '+(active==='ALL'?'all time':'in '+active)+'</span>'; }
   else cap.textContent= real.length?'one session here':'';
 }
 function drawStats(e){
-  const real=histFor(e).filter(s=>!s.off);
-  const best=real.length?Math.max(...real.map(s=>s.kg)):0;
-  const w30=real.filter(s=>daysAgo(s.date)<=30); const d30=w30.length>=2?r1(w30[w30.length-1].kg-w30[0].kg):0;
+  const shown=shownFor(e);
+  const all=histFor(e).filter(s=>!s.off), real=shownRows(e, all);
+  const top=bestShown(e, real), latest=real[real.length-1];
+  const w30=real.filter(s=>daysAgo(s.date)<=30); const d30=w30.length>=2?r1(w30[w30.length-1].v-w30[0].v):0;
+  const better=shown.direction==='lower' && shown.measure!=='assistance' ? d30<0 : d30>0;
+  const load=isLoadMeasure(shown.measure);
+  const word=v=> load ? v+' '+STATE.unit : sayMeasure(shown.measure, v);
   const hstats=$('#hstats');
   /* Colour gated on the same value it colours: exactly zero is not a gain
      (d30>0, not >=0) and a "best" is only a real one when there is a
      session to have taken it from (real.length, the same guard already
      used above to compute `best` itself). */
-  hstats.innerHTML='<div class="stat"><div class="k">Sessions</div><div class="v">'+real.length+'</div></div><div class="stat"><div class="k">Last 30 days</div><div class="v'+(d30>0?' up':'')+'">'+(d30>0?'+':'')+d30+' '+STATE.unit+'</div></div><div class="stat"><div class="k">Best</div><div class="v'+(real.length?' gold':'')+'">'+best+' '+STATE.unit+'</div></div>';
+  hstats.innerHTML='<div class="stat"><div class="k">Sessions</div><div class="v">'+all.length+'</div></div><div class="stat"><div class="k">Last 30 days</div><div class="v'+(shown.direction&&better?' up':'')+'">'+(load ? (d30>0?'+':'')+d30+' '+STATE.unit : sayChange(shown.measure, d30))+'</div></div>'
+    + (shown.direction
+        ? '<div class="stat"><div class="k">Best</div><div class="v'+(top?' gold':'')+'">'+(top||load?word(top?top.v:0):'—')+'</div></div>'
+        : '<div class="stat"><div class="k">Latest</div><div class="v">'+(latest?word(latest.v):'—')+'</div></div>');
   animateCounts(hstats);
 }
 function drawTable(e, all){
   const body=$('#hbody');
   if(!all.length){ body.innerHTML='<tr><td colspan="5"><div class="emptyHist">No sessions yet. Log a set and it lands here.</div></td></tr>'; return; }
-  const real=all.filter(s=>!s.off);
-  const best= real.length? real.reduce((b,s)=>(s.kg>b.kg||(s.kg===b.kg&&topReps(s)>topReps(b)))?s:b):null;
+  const measure=shownFor(e).measure, load=isLoadMeasure(measure);
+  const real=shownRows(e, all.filter(s=>!s.off));
+  const best=bestShown(e, real);
+  /* Matched by session, not by date: two in a day are two rows. */
+  const same=(a,b)=>a.date===b.date && a.sessionId===b.sessionId;
   body.innerHTML=all.slice().reverse().slice(0,10).map(s=>{
     const prevReal=real.filter(x=>x.date<s.date); const prev=prevReal.length?prevReal[prevReal.length-1]:null;
-    const d=prev?r1(s.kg-prev.kg):null; const isBest=best&&s.date===best.date && !s.off;
-    const prog = s.off? '<td class="prog first">rest</td>' : (d==null?'<td class="prog first">first</td>':'<td class="prog">'+(d>=0?'+':'')+d+'</td>');
-    const w = isBest? '<td><span class="best-w">'+svg('<path d="M12 3.5l2.5 5.1 5.6.8-4 3.9 1 5.6L12 16.9 6.9 18.9l1-5.6-4-3.9 5.6-.8z"/>')+'<span class="num">'+s.kg+'</span> <span class="u">'+STATE.unit+'</span></span></td>' : '<td><span class="num">'+s.kg+'</span> <span class="u">'+STATE.unit+'</span></td>';
+    const own=real.find(x=>same(x,s)); const v=load?s.kg:(own?own.v:null);
+    const d=prev&&v!=null?r1(v-prev.v):null; const isBest=best&&s.date===best.date && !s.off;
+    const prog = s.off? '<td class="prog first">rest</td>' : (d==null?'<td class="prog first">'+(v==null?'—':'first')+'</td>':'<td class="prog">'+(load?(d>=0?'+':'')+d:sayChange(measure,d))+'</td>');
+    const num = load ? '<span class="num">'+s.kg+'</span> <span class="u">'+STATE.unit+'</span>' : '<span class="num">'+(v==null?'—':sayMeasure(measure,v))+'</span>';
+    const w = isBest? '<td><span class="best-w">'+svg('<path d="M12 3.5l2.5 5.1 5.6.8-4 3.9 1 5.6L12 16.9 6.9 18.9l1-5.6-4-3.9 5.6-.8z"/>')+num+'</span></td>' : '<td>'+num+'</td>';
     return '<tr><td>'+fmtDate(s.date)+'</td><td>'+setCount(s)+'</td><td>'+topReps(s)+'</td>'+w+prog+'</tr>';
   }).join('');
 }
@@ -11671,6 +11851,8 @@ function openSessionAt(date){
           const pr=entryIsPR(r.id, r.entry, r.full);
           const setLine=s=> kind==='time' ? '<span class="num">'+(s.s||0)+'</span>s'
             : kind==='distance' ? '<span class="num">'+(s.m||0)+'</span>m'
+            : kind==='time_distance' ? '<span class="num">'+(s.m||0)+'</span>m/<span class="num">'+(s.s||0)+'</span>s'
+            : kind==='reps_only' || kind==='bodyweight' ? '<span class="num">'+(s.reps||0)+'</span> reps'
             : '<span class="num">'+(s.kg||0)+'</span> '+STATE.unit+'×<span class="num">'+(s.reps||0)+'</span>';
           return '<div class="swapItem">'
             + (pr?'<span class="best-w" aria-label="record">'+svg('<path d="M12 3.5l2.5 5.1 5.6.8-4 3.9 1 5.6L12 16.9 6.9 18.9l1-5.6-4-3.9 5.6-.8z"/>')+'</span>':'')
@@ -11755,12 +11937,15 @@ function drawRecords(){
   const names=STATE.exerciseNames||{};
   const rows=Object.keys(names).map(id=>{
     const h=(STATE.history[id]||[]).filter(s=>!s.off); if(!h.length) return null;
-    const best=h.reduce((b,s)=>s.kg>b.kg?s:b);
-    return { name:names[id], kg:best.kg, date:best.date };
-  }).filter(Boolean).sort((a,b)=>b.kg-a.kg);
+    const measure=shownFor({id}).measure, best=bestShown({id}, shownRows({id}, h));
+    if(!best) return null;
+    return { name:names[id], v:best.v, measure, date:best.date };
+  /* Weights first, heaviest down. Nothing else can be ranked against a
+     weight, or against another measure. */
+  }).filter(Boolean).sort((a,b)=>(isLoadMeasure(b.measure)-isLoadMeasure(a.measure)) || a.measure.localeCompare(b.measure) || b.v-a.v);
   plot.innerHTML = rows.length
     ? '<table class="hist"><thead><tr><th>Exercise</th><th>Best</th><th>Date</th></tr></thead><tbody>'
-      + rows.map(r=>'<tr><td>'+escapeHtml(r.name)+'</td><td><span class="num">'+r.kg+'</span> <span class="u">'+STATE.unit+'</span></td><td>'+fmtDate(r.date)+'</td></tr>').join('')
+      + rows.map(r=>'<tr><td>'+escapeHtml(r.name)+'</td><td>'+(isLoadMeasure(r.measure) ? '<span class="num">'+r.v+'</span> <span class="u">'+STATE.unit+'</span>' : '<span class="num">'+sayMeasure(r.measure, r.v)+'</span>')+'</td><td>'+fmtDate(r.date)+'</td></tr>').join('')
       + '</tbody></table>'
     : '<p class="emptyHist">No records yet — log a lift to start.</p>';
   cap.textContent=''; $('#statsRow').innerHTML='';
@@ -11795,14 +11980,13 @@ function drawMuscles(){
 function goalSeriesFor(id){
   const h=(STATE.history[id]||[]).filter(s=>!s.off);
   if(!h.length) return null;
-  const kind=kindFor({ id: id });
-  if(kind==='time'){
-    return { unit:'seconds', points:h.map(e=>({ date:e.date, value:TrainEngine.topWorkingSeconds(e) })) };
-  }
-  if(kind==='distance' || kind==='time_distance'){
-    return { unit:'metres', points:h.map(e=>({ date:e.date, value:TrainEngine.topWorkingMetres(e) })) };
-  }
-  return { unit:'lb', points:TrainEngine.e1rmSeries(h) };
+  const shown=shownFor({ id: id });
+  if(isLoadMeasure(shown.measure)) return { unit:weightUnit(), points:TrainEngine.e1rmSeries(h) };
+  /* The projection climbs toward a target. A time being brought down has
+     no such line, and a lift nothing is meant to improve has no target. */
+  if(shown.direction!=='higher') return null;
+  const unit={ reps:'reps', duration:'seconds', distance:'metres' }[shown.measure];
+  return { unit, points:shownRows({ id: id }, h).map(s=>({ date:s.date, value:s.v })) };
 }
 /* Where this goal actually lands, or null when there is not enough to
    say. Null renders nothing — an "unknown" row would be the app taking
@@ -11819,10 +12003,12 @@ function drawGoals(){
   const goals=STATE.liftGoals||[], names=STATE.exerciseNames||{};
   const rows=goals.map((g,i)=>{
     const h=(STATE.history[g.id]||[]).filter(s=>!s.off);
-    const cur=h.length?Math.max(...h.map(s=>s.kg)):0;
-    const pct=Math.max(0,Math.min(100,Math.round(cur/g.target*100)));
+    const shown=shownFor({id:g.id}), top=bestShown({id:g.id}, shownRows({id:g.id}, h));
+    const cur=top?top.v:0, load=isLoadMeasure(shown.measure);
+    const ratio=shown.direction==='lower' && !load ? (cur?g.target/cur:0) : cur/g.target;
+    const pct=Math.max(0,Math.min(100,Math.round(ratio*100)));
     const proj=goalProjectionFor(g);
-    return '<div class="goalRow"><div class="goalTop"><span>'+escapeHtml(names[g.id]||g.id)+'</span><span>'+cur+' / '+g.target+' '+STATE.unit+'</span></div><div class="mbTrack"><div class="mbFill" data-w="'+pct+'" style="width:0%"></div></div>'
+    return '<div class="goalRow"><div class="goalTop"><span>'+escapeHtml(names[g.id]||g.id)+'</span><span>'+(load ? cur+' / '+g.target+' '+STATE.unit : (top?sayMeasure(shown.measure,cur):'—')+' / '+sayMeasure(shown.measure,g.target))+'</span></div><div class="mbTrack"><div class="mbFill" data-w="'+pct+'" style="width:0%"></div></div>'
       + (proj ? '<div class="goalProj goal-'+proj.verdict+'">'+escapeHtml(proj.text)+'</div>' : '')
       + '<button class="photoX" data-i="'+i+'" aria-label="Remove goal">×</button></div>';
   }).join('');
@@ -11834,17 +12020,19 @@ function drawGoals(){
 }
 function openAddGoal(){
   const names=STATE.exerciseNames||{};
-  const ids=Object.keys(names).filter(id=>(STATE.history[id]||[]).some(s=>!s.off));
+  const ids=Object.keys(names).filter(id=>(STATE.history[id]||[]).some(s=>!s.off) && targetOf({id}).progressed);
   if(!ids.length) return;
+  const askFor=id=>{ const m=shownFor({id}).measure; return isLoadMeasure(m) ? 'Target weight ('+STATE.unit+')' : 'Target '+({ reps:'reps', duration:'time (seconds)', distance:'distance (m)' }[m]); };
   const opts=ids.map(id=>'<option value="'+id+'">'+escapeHtml(names[id])+'</option>').join('');
   openPop(popHead('Goal','Add a lift goal')
     + '<div class="secLbl">Exercise</div>'
     + '<select id="goalExSel" style="width:100%;background:var(--bg);border:1px solid var(--hair);border-radius:10px;color:var(--text);font:inherit;font-size:var(--fs-body);padding:11px 12px">'+opts+'</select>'
-    + '<div class="secLbl">Target weight ('+STATE.unit+')</div>'
+    + '<div class="secLbl" id="goalAsk">'+askFor(ids[0])+'</div>'
     + '<div class="searchRow"><input id="goalTargetIn" type="number" inputmode="decimal" placeholder="e.g. 225" autocomplete="off"/></div>'
     + '<div class="popBtns"><button class="pbtn ghost" id="goalCancel">Cancel</button><button class="pbtn save" id="goalSave">Save</button></div>',
     scrim=>{
       scrim.querySelector('#goalCancel').onclick=closePop;
+      scrim.querySelector('#goalExSel').onchange=ev=>{ scrim.querySelector('#goalAsk').textContent=askFor(ev.target.value); };
       scrim.querySelector('#goalSave').onclick=()=>{
         const id=scrim.querySelector('#goalExSel').value, target=parseFloat(scrim.querySelector('#goalTargetIn').value);
         if(!id || !Number.isFinite(target) || target<=0) return;
@@ -11888,7 +12076,8 @@ function predictFan(list, domain){
     { key:'low', label:'Low', val:val(slopeLo) },
   ]};
 }
-function drawAggChart(list, active, unitLabel){
+function drawAggChart(list, active, unitLabel, opts){
+  const say=(opts&&opts.say)||(v=>v+' '+STATE.unit);
   const plot=$('#statsPlot'), cap=$('#statsCap');
   plot.style.aspectRatio='600/240';
   if(!list.length){ plot.innerHTML='<svg viewBox="0 0 600 240" preserveAspectRatio="none"><text class="xlab" x="300" y="120" text-anchor="middle">no data yet</text></svg>'; cap.textContent=''; return; }
@@ -11896,7 +12085,7 @@ function drawAggChart(list, active, unitLabel){
   const ws=list.map(s=>s.kg);
   const oldestAgo=Math.max(...list.map(s=>daysAgo(s.date)));
   const domain= active==='ALL'? Math.max(oldestAgo,1):Math.max(RANGES[active],1);
-  const fan=predictFan(list,domain);
+  const fan=opts&&opts.noTrend?null:predictFan(list,domain);
   const FAN_W=fan?150:0, FAN_LABEL_W=44, VB_W=HIST_W+FAN_W;
   let lo=0, hi=Math.ceil(Math.max(...ws,1,...(fan?fan.bands.map(b=>b.val):[]))/5)*5+5;
   const X=k=>{ const f=Math.min(1,Math.max(0,1-daysAgo(k)/domain)); return PADL+f*(HIST_W-PADL-PADR); };
@@ -11938,7 +12127,7 @@ function drawAggChart(list, active, unitLabel){
     const card=plot.querySelector('#fanCard'), cv=plot.querySelector('#fanCardV'), cc=plot.querySelector('#fanCardC');
     plot.querySelectorAll('[data-cls]').forEach(t=>{
       const show=()=>{
-        cv.textContent=t.dataset.val+' '+STATE.unit;
+        cv.textContent=say(+t.dataset.val);
         cv.style.color=t.dataset.cls==='high'?'var(--gold)':t.dataset.cls==='low'?'var(--muted-2)':'var(--signal)';
         cc.textContent=t.dataset.label+' · in ~'+fan.horizon+'d';
         const rect=plot.getBoundingClientRect();
@@ -11953,7 +12142,7 @@ function drawAggChart(list, active, unitLabel){
     });
   }
   const d= list.length>=2? r1(list[list.length-1].kg-list[0].kg):0;
-  cap.innerHTML= list.length>=2? (d>=0?'+':'')+d+' '+unitLabel+' <span class="mu">· '+(active==='ALL'?'all time':'in '+active)+'</span>' : 'one data point here';
+  cap.innerHTML= list.length>=2? (opts&&opts.change?opts.change(d):(d>=0?'+':'')+d+' '+unitLabel)+' <span class="mu">· '+(active==='ALL'?'all time':'in '+active)+'</span>' : 'one data point here';
 }
 function drawVolumeChart(){
   const all=aggregateVolumeByDate();
@@ -11966,9 +12155,13 @@ function drawVolumeChart(){
 function drawExerciseChart(id){
   const all=(STATE.history[id]||[]).slice().sort((a,b)=>a.date.localeCompare(b.date));
   const list=all.filter(s=>!s.off && daysAgo(s.date)<=RANGES[statsRangeKey]);
-  drawAggChart(list, statsRangeKey, STATE.unit);
-  const best=list.length?Math.max(...list.map(s=>s.kg)):0;
-  $('#statsRow').innerHTML='<div class="stat"><div class="k">Sessions</div><div class="v">'+list.length+'</div></div><div class="stat"><div class="k">Best</div><div class="v'+(list.length?' gold':'')+'">'+best+' '+STATE.unit+'</div></div><div class="stat"><div class="k">Lift</div><div class="v" style="font-size:var(--fs-body)">'+escapeHtml((STATE.exerciseNames&&STATE.exerciseNames[id])||id)+'</div></div>';
+  const shown=shownFor({id}), load=isLoadMeasure(shown.measure), rows=shownRows({id}, list);
+  const top=bestShown({id}, rows), latest=rows[rows.length-1];
+  /* No trend line for something nobody is trying to move. */
+  drawAggChart(rows.map(s=>({ date:s.date, kg:s.v })), statsRangeKey, STATE.unit, load && shown.direction ? null : {
+    say:v=>sayMeasure(shown.measure, v), change:d=>sayChange(shown.measure, d), noTrend:!shown.direction });
+  const head=shown.direction ? top : latest;
+  $('#statsRow').innerHTML='<div class="stat"><div class="k">Sessions</div><div class="v">'+list.length+'</div></div><div class="stat"><div class="k">'+(shown.direction?'Best':'Latest')+'</div><div class="v'+(top?' gold':'')+'">'+(load?(head?head.v:0)+' '+STATE.unit:(head?sayMeasure(shown.measure, head.v):'—'))+'</div></div><div class="stat"><div class="k">Lift</div><div class="v" style="font-size:var(--fs-body)">'+escapeHtml((STATE.exerciseNames&&STATE.exerciseNames[id])||id)+'</div></div>';
 }
 const CAL_MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const CAL_WD=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -12115,6 +12308,7 @@ function entryIsPR(id, entry, full){
     const candidate={
       kind: set.kind||kind, weight:held.kg, reps:held.reps, seconds:held.s, metres:held.m,
       assisted: set.assisted||assistedFlag, warmup:set.warmup, fail:set.fail, e1rmValid,
+      target: declaredTargetFor(exLike),
     };
     return TrainEngine.classifyPR(historyUpToHere, candidate, now, entry.unit||'lb').kind!==null;
   });
