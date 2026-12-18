@@ -1,9 +1,20 @@
 import { defineConfig } from 'vitest/config'
 
+/*
+ * One zone for the suite, alongside the pinned instant in
+ * tests/helpers/clock.ts. localToday() is precisely the thing that moves
+ * with the host's zone, so without this the "same" pinned instant is a
+ * different calendar day on different machines. A default only: the
+ * fuzz link (scripts/mutate.mjs) sets TZ per sub-run to sweep four zones
+ * on purpose, and that must keep winning.
+ */
+process.env.TZ ??= 'America/New_York'
+
 export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    setupFiles: ['tests/setup/clock.ts'],
     /**
      * One file at a time, deliberately.
      *

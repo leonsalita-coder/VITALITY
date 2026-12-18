@@ -51,12 +51,12 @@ describe('localToday reads the LOCAL calendar date', () => {
   })
 })
 
-describe('the default clock is the real one', () => {
+describe('the default clock is the suite\'s clock (pinned; the wall clock only in an opt-out file)', () => {
   /* Bracketed rather than compared once: a run that straddles midnight
      would otherwise fail for a reason that has nothing to do with the
      helper. If the date changed between the two readings, either answer
      is right. */
-  it('with no argument, matches the real local date', () => {
+  it('with no argument, matches the local date of `new Date()`', () => {
     /* Computed independently of the helper — comparing localToday() with
        localToday(() => new Date()) would check the function against
        itself and could never fail. */
@@ -68,7 +68,7 @@ describe('the default clock is the real one', () => {
     expect([before, after]).toContain(got)
   })
 
-  it('realClock returns the current time', () => {
+  it('realClock returns the suite\'s current time', () => {
     const lo = Date.now()
     const t = realClock().getTime()
     expect(t).toBeGreaterThanOrEqual(lo)
