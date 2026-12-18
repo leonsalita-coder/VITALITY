@@ -1459,6 +1459,7 @@ var TrainEngine = (() => {
     collectSignals: () => collectSignals,
     compareScenarios: () => compareScenarios,
     contributionOf: () => contributionOf,
+    convertDistance: () => convertDistance,
     convertWeight: () => convertWeight,
     countsForProgression: () => countsForProgression,
     currentBodyweight: () => currentBodyweight,
@@ -1503,16 +1504,22 @@ var TrainEngine = (() => {
     isWorkingSet: () => isWorkingSet,
     lag1Autocorrelation: () => lag1Autocorrelation,
     lastSessionFor: () => lastSessionFor,
+    limbMeasures: () => limbMeasures,
     limitDeloads: () => limitDeloads,
     loadFindings: () => loadFindings,
     loadableWeights: () => loadableWeights,
     localMidnight: () => localMidnight,
+    logFromSet: () => logFromSet,
     loggedSetCount: () => loggedSetCount,
     longestWeekStreak: () => longestWeekStreak,
     makeSnapshot: () => makeSnapshot,
     mapMuscle: () => mapMuscle,
+    measuresInUnit: () => measuresInUnit,
+    measuresOf: () => measuresOf,
     medianRest: () => medianRest,
     mergeExercises: () => mergeExercises,
+    migrateEntry: () => migrateEntry,
+    migrateHistory: () => migrateHistory,
     muscleSplitFrom: () => muscleSplitFrom,
     muscleWeekSeries: () => muscleWeekSeries,
     nearMissCue: () => nearMissCue,
@@ -1562,7 +1569,11 @@ var TrainEngine = (() => {
     sessionState: () => sessionState,
     sessionsPerWeek: () => sessionsPerWeek,
     sessionsPerWeekSeries: () => sessionsPerWeekSeries,
+    setFromLog: () => setFromLog,
     setKind: () => setKind,
+    setMetres: () => setMetres,
+    setReps: () => setReps,
+    setSeconds: () => setSeconds,
     setWeight: () => setWeight,
     shiftDaysBack: () => shiftDaysBack,
     sideGapOf: () => sideGapOf,
@@ -1616,6 +1627,127 @@ var TrainEngine = (() => {
   function convertWeight(value, from, to) {
     if (from === to) return value;
     return tidy(from === "kg" ? value * LB_PER_KG : value / LB_PER_KG);
+  }
+
+  // lib/train/measures.ts
+  var METRES_PER = { m: 1, km: 1e3, mi: 1609.344, yd: 0.9144 };
+  function convertDistance(value, from, to) {
+    if (from === to) return value;
+    return Math.round(value * METRES_PER[from] / METRES_PER[to] * 1e3) / 1e3;
+  }
+  var isNumber = (v) => typeof v === "number" && Number.isFinite(v);
+  var LOADED_KINDS = ["reps_weight", "weighted_bodyweight"];
+  function legacyMeasures(set, entry) {
+    const unit = entry.unit || "lb";
+    const out = {};
+    const weightKey = set.assisted === true ? "assistance" : "load";
+    if (isNumber(set.w)) out[weightKey] = { value: set.w, unit };
+    else if (!set.sides && isNumber(entry.kg) && LOADED_KINDS.includes(set.kind || "reps_weight")) {
+      out[weightKey] = { value: entry.kg, unit, from: "inherited" };
+    }
+    if (isNumber(set.r)) out.reps = { value: set.r };
+    if (isNumber(set.s)) out.duration = { value: set.s, unit: "s" };
+    if (isNumber(set.m)) out.distance = { value: set.m, unit: "m" };
+    return out;
+  }
+  function measuresOf(set, entry = {}) {
+    if (!set || typeof set !== "object") return {};
+    const s = set;
+    return s.measures || legacyMeasures(s, entry || {});
+  }
+  function limbMeasures(limb, set, entry) {
+    if (!limb || typeof limb !== "object") return {};
+    const raw = limb;
+    if (raw.load || raw.assistance || raw.reps) return raw;
+    return legacyMeasures(
+      { w: raw.w, r: raw.r, kind: set.kind, assisted: set.assisted },
+      { unit: entry.unit }
+    );
+  }
+  function migrateSet(set, entry) {
+    if (!set || typeof set !== "object" || set.measures) return set;
+    const s = set;
+    const { w, r, s: secs, m: m2, sides, ...rest } = s;
+    const left = {};
+    for (const [key, value] of Object.entries({ w, r, s: secs, m: m2 })) {
+      if (value !== void 0 && value !== null && !isNumber(value)) left[key] = value;
+    }
+    return {
+      ...rest,
+      ...left,
+      measures: legacyMeasures(s, entry),
+      ...sides ? {
+        sides: {
+          ...sides.left ? { left: limbMeasures(sides.left, s, entry) } : {},
+          ...sides.right ? { right: limbMeasures(sides.right, s, entry) } : {}
+        }
+      } : {}
+    };
+  }
+  function migrateEntry(entry) {
+    if (!entry || typeof entry !== "object") return entry;
+    const e = entry;
+    if (!Array.isArray(e.sets) || !e.sets.length) return entry;
+    const sets = e.sets.map((set) => migrateSet(set, e));
+    if (sets.every((set, i) => set === e.sets[i]) && e.unit) return entry;
+    return { ...entry, unit: e.unit || "lb", sets };
+  }
+  function migrateHistory(history) {
+    if (!history || typeof history !== "object") return history;
+    const out = {};
+    for (const [id, rows] of Object.entries(history)) {
+      out[id] = Array.isArray(rows) ? rows.map(migrateEntry) : rows;
+    }
+    return out;
+  }
+  function measuresInUnit(measures, unit) {
+    const out = { ...measures };
+    for (const key of ["load", "assistance"]) {
+      const held = out[key];
+      if (held && held.unit !== unit) {
+        out[key] = { ...held, value: convertWeight(held.value, held.unit, unit), unit };
+      }
+    }
+    return out;
+  }
+  var FLAGS = ["fail", "warmup", "perSide", "assisted", "amrap", "atEstimated"];
+  function setFromLog(row, unit) {
+    const out = {
+      measures: legacyMeasures(
+        { w: row.kg, r: row.reps, s: row.s, m: row.m, assisted: row.assisted, kind: row.kind },
+        { unit }
+      )
+    };
+    if (row.kind && row.kind !== "reps_weight") out.kind = row.kind;
+    for (const flag of FLAGS) if (row[flag]) out[flag] = true;
+    if (row.at != null) out.at = row.at;
+    if (row.rpe != null) out.rpe = row.rpe;
+    if (row.sides) {
+      out.sides = { left: limbMeasures(row.sides.left, row, { unit }), right: limbMeasures(row.sides.right, row, { unit }) };
+    }
+    return out;
+  }
+  function logFromSet(set, entry, unit) {
+    const held = measuresInUnit(measuresOf(set, entry), unit);
+    const s = set || {};
+    const out = {};
+    const weight = held.load || held.assistance;
+    if (weight) out.kg = weight.value;
+    if (held.reps) out.reps = held.reps.value;
+    if (held.duration) out.s = held.duration.value;
+    if (held.distance) out.m = convertDistance(held.distance.value, held.distance.unit, "m");
+    if (s.kind) out.kind = s.kind;
+    for (const flag of FLAGS) if (s[flag]) out[flag] = true;
+    if (s.at != null) out.at = s.at;
+    if (s.rpe != null) out.rpe = s.rpe;
+    if (s.sides) {
+      const limb = (raw) => {
+        const m2 = measuresInUnit(limbMeasures(raw, set, entry), unit);
+        return { w: (m2.load || m2.assistance)?.value || 0, r: m2.reps?.value || 0 };
+      };
+      out.sides = { left: limb(s.sides.left), right: limb(s.sides.right) };
+    }
+    return out;
   }
 
   // lib/train/resample.ts
@@ -1771,11 +1903,11 @@ var TrainEngine = (() => {
   function sidesOf(set) {
     const sides = set && set.sides;
     if (!sides || !sides.left || !sides.right) return null;
-    const num2 = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
-    return {
-      left: { w: num2(sides.left.w), r: num2(sides.left.r) },
-      right: { w: num2(sides.right.w), r: num2(sides.right.r) }
+    const limb = (raw) => {
+      const held = limbMeasures(raw, set, {});
+      return { w: (held.load || held.assistance)?.value || 0, r: held.reps?.value || 0 };
     };
+    return { left: limb(sides.left), right: limb(sides.right) };
   }
   function isWorkingSet(set) {
     return !!set && set.fail !== true && set.warmup !== true;
@@ -1793,14 +1925,24 @@ var TrainEngine = (() => {
     return (entries || []).map((entry) => {
       if (!entry || typeof entry !== "object") return entry;
       const from = entry.unit || "lb";
-      if (from === target) return entry.unit ? entry : { ...entry, unit: target };
+      const row = migrateEntry(entry);
+      const agrees = (m2) => (m2.load || m2.assistance || { unit: target }).unit === target;
+      const settled = from === target && (row.sets || []).every((set) => !set || agrees(measuresOf(set, row)) && (!set.sides || [set.sides.left, set.sides.right].every((l) => agrees(limbMeasures(l, set, row)))));
+      if (settled) return entry.unit ? entry : { ...entry, unit: target };
       return {
-        ...entry,
+        ...row,
         unit: target,
         kg: convertWeight(entry.kg, from, target),
-        sets: (entry.sets || []).map(
-          (set) => typeof set.w === "number" ? { ...set, w: convertWeight(set.w, from, target) } : set
-        )
+        sets: (row.sets || []).map((set) => !set ? set : {
+          ...set,
+          measures: measuresInUnit(measuresOf(set, row), target),
+          ...set.sides ? {
+            sides: {
+              left: measuresInUnit(limbMeasures(set.sides.left, set, row), target),
+              right: measuresInUnit(limbMeasures(set.sides.right, set, row), target)
+            }
+          } : {}
+        })
       };
     });
   }
@@ -1824,7 +1966,18 @@ var TrainEngine = (() => {
   function setWeight(entry, set) {
     const limbs = sidesOf(set);
     if (limbs) return Math.min(limbs.left.w, limbs.right.w);
-    return typeof set.w === "number" ? set.w : entry.kg || 0;
+    const held = measuresOf(set, entry);
+    return (held.load || held.assistance)?.value ?? (entry.kg || 0);
+  }
+  function setReps(set) {
+    return measuresOf(set).reps?.value || 0;
+  }
+  function setSeconds(set) {
+    return measuresOf(set).duration?.value || 0;
+  }
+  function setMetres(set) {
+    const held = measuresOf(set).distance;
+    return held ? convertDistance(held.value, held.unit, "m") : 0;
   }
   function workingVolume(entry, opts = {}) {
     const totals = emptyVolume();
@@ -1835,7 +1988,7 @@ var TrainEngine = (() => {
         continue;
       }
       const sides = isPerSide(set, opts) ? 2 : 1;
-      const reps = (set.r || 0) * sides;
+      const reps = setReps(set) * sides;
       const bw = typeof opts.bodyweightLb === "number" && opts.bodyweightLb > 0 ? opts.bodyweightLb : null;
       const factor = typeof opts.bodyweightFactor === "number" && opts.bodyweightFactor > 0 ? opts.bodyweightFactor : 1;
       switch (setKind(set)) {
@@ -1863,25 +2016,25 @@ var TrainEngine = (() => {
           totals.reps += reps;
           break;
         case "time":
-          totals.seconds += (set.s || 0) * sides;
+          totals.seconds += setSeconds(set) * sides;
           break;
         case "distance":
-          totals.metres += (set.m || 0) * sides;
+          totals.metres += setMetres(set) * sides;
           break;
         case "time_distance":
-          totals.seconds += (set.s || 0) * sides;
-          totals.metres += (set.m || 0) * sides;
+          totals.seconds += setSeconds(set) * sides;
+          totals.metres += setMetres(set) * sides;
           break;
       }
     }
     return totals;
   }
   function topWorkingSeconds(entry) {
-    const values = workingSets(entry).filter((set) => setKind(set) === "time" || setKind(set) === "time_distance").map((set) => set.s || 0);
+    const values = workingSets(entry).filter((set) => setKind(set) === "time" || setKind(set) === "time_distance").map(setSeconds);
     return values.length ? Math.max(...values) : 0;
   }
   function topWorkingMetres(entry) {
-    const values = workingSets(entry).filter((set) => setKind(set) === "distance" || setKind(set) === "time_distance").map((set) => set.m || 0);
+    const values = workingSets(entry).filter((set) => setKind(set) === "distance" || setKind(set) === "time_distance").map(setMetres);
     return values.length ? Math.max(...values) : 0;
   }
   function entryScore(entry, opts = {}) {
@@ -1890,37 +2043,37 @@ var TrainEngine = (() => {
     const best = (pick) => sets.length ? Math.max(...sets.map(pick)) : 0;
     switch (kind) {
       case "reps_only":
-        return { kind, primary: best((s) => s.r || 0), secondary: best((s) => s.r || 0) };
+        return { kind, primary: best(setReps), secondary: best(setReps) };
       case "time":
-        return { kind, primary: best((s) => s.s || 0), secondary: 0 };
+        return { kind, primary: best(setSeconds), secondary: 0 };
       case "distance":
-        return { kind, primary: best((s) => s.m || 0), secondary: 0 };
+        return { kind, primary: best(setMetres), secondary: 0 };
       case "time_distance": {
-        const metres = best((s) => s.m || 0);
-        const seconds = sets.length ? Math.min(...sets.map((s) => s.s || Infinity)) : 0;
+        const metres = best(setMetres);
+        const seconds = sets.length ? Math.min(...sets.map((s) => setSeconds(s) || Infinity)) : 0;
         return { kind, primary: metres, secondary: Number.isFinite(seconds) ? -seconds : 0 };
       }
       case "bodyweight":
       case "weighted_bodyweight": {
         const bw = typeof opts.bodyweightLb === "number" && opts.bodyweightLb > 0 ? opts.bodyweightLb : null;
         const factor = typeof opts.bodyweightFactor === "number" && opts.bodyweightFactor > 0 ? opts.bodyweightFactor : 1;
-        if (bw == null) return { kind, primary: best((s) => s.r || 0), secondary: best((s) => s.r || 0) };
+        if (bw == null) return { kind, primary: best(setReps), secondary: best(setReps) };
         const load = (s) => bodyweightLoad({
           bodyweightLb: bw,
           factor,
           added: kind === "weighted_bodyweight" ? setWeight(entry, s) : 0,
           assistance: s.assisted ? setWeight(entry, s) : 0
         }) || 0;
-        return { kind, primary: best(load), secondary: best((s) => s.r || 0) };
+        return { kind, primary: best(load), secondary: best(setReps) };
       }
       default: {
         const assisted = sets.some((s) => s.assisted);
         if (assisted) {
           const least = sets.length ? Math.min(...sets.map((s) => setWeight(entry, s))) : 0;
-          return { kind, primary: -least, secondary: best((s) => s.r || 0) };
+          return { kind, primary: -least, secondary: best(setReps) };
         }
         const weight = sets.length ? best((s) => setWeight(entry, s)) : entry.kg || 0;
-        return { kind, primary: weight, secondary: best((s) => s.r || 0) };
+        return { kind, primary: weight, secondary: best(setReps) };
       }
     }
   }
@@ -1929,7 +2082,7 @@ var TrainEngine = (() => {
     return weights.length ? Math.max(...weights) : 0;
   }
   function topWorkingReps(entry) {
-    const reps = workingSets(entry).map((set) => set.r || 0);
+    const reps = workingSets(entry).map(setReps);
     return reps.length ? Math.max(...reps) : 0;
   }
   function workingRpe(entry) {
@@ -1959,7 +2112,7 @@ var TrainEngine = (() => {
       for (const set of workingSets(entry)) {
         if (setKind(set) !== "reps_weight" || set.assisted) continue;
         const weight = setWeight(entry, set);
-        const reps = set.r || 0;
+        const reps = setReps(set);
         const value = epley1RM(weight, reps);
         if (value == null) continue;
         if (!best || value > best.value) best = { value, weight, reps, date: entry.date };
@@ -1972,7 +2125,7 @@ var TrainEngine = (() => {
     for (const entry of readableEntries(history)) {
       if (!eligible(entry, opts)) continue;
       for (const set of workingSets(entry)) {
-        if (setWeight(entry, set) === weight) best = Math.max(best, set.r || 0);
+        if (setWeight(entry, set) === weight) best = Math.max(best, setReps(set));
       }
     }
     return best;
@@ -2149,7 +2302,7 @@ var TrainEngine = (() => {
     if (!entry || entry.off) return null;
     let best = 0;
     for (const set of workingSets(entry)) {
-      const e1 = epley1RM(set.w ?? entry.kg ?? 0, set.r ?? 0);
+      const e1 = epley1RM(setWeight(entry, set), setReps(set));
       if (e1 != null && e1 > best) best = e1;
     }
     return best > 0 ? best : null;
@@ -3902,9 +4055,9 @@ var TrainEngine = (() => {
   function amrapSignal(entry, target) {
     if (!entry) return null;
     const set = amrapOf(entry);
-    if (!set || typeof set.r !== "number" || !Number.isFinite(set.r)) return null;
+    const reps = measuresOf(set).reps?.value;
+    if (!set || reps == null) return null;
     if (!Number.isFinite(target) || target <= 0) return null;
-    const reps = set.r;
     const surplus = reps - target;
     if (surplus < 0) {
       return { reps, target, surplus, verdict: "struggling", multiplier: 1 };
@@ -3919,7 +4072,8 @@ var TrainEngine = (() => {
     const reps = [];
     for (const entry of readableEntries(history)) {
       const set = amrapOf(entry);
-      if (set && typeof set.r === "number" && Number.isFinite(set.r)) reps.push(set.r);
+      const count = measuresOf(set).reps?.value;
+      if (count != null) reps.push(count);
     }
     if (reps.length < 2) return null;
     const from = reps[0];
@@ -4221,6 +4375,14 @@ var TrainEngine = (() => {
   function countsForProgression(entry) {
     return entry.abandoned !== true;
   }
+  function repeated(held) {
+    return {
+      weight: (held.load || held.assistance)?.value,
+      reps: held.reps?.value,
+      seconds: held.duration?.value,
+      metres: held.distance?.value
+    };
+  }
   function sameAsLastTime(history, opts = {}) {
     const usable = (history || []).filter(
       (e) => e && !e.off && e.date !== opts.excludeDate && (e.sets || []).some((s) => isWorkingSet(s))
@@ -4230,10 +4392,7 @@ var TrainEngine = (() => {
     const sets = (last.sets || []).filter((s) => isWorkingSet(s));
     if (!sets.length) return null;
     return sets.map((s) => ({
-      weight: s.w,
-      reps: s.r,
-      seconds: s.s,
-      metres: s.m,
+      ...repeated(measuresOf(s, last)),
       kind: s.kind,
       perSide: s.perSide,
       assisted: s.assisted
@@ -4545,7 +4704,7 @@ var TrainEngine = (() => {
         reason: `holding at ${describeWeight(held, unit)} \u2014 missed the last set`
       };
     }
-    const lowest = ranged.length ? Math.min(...ranged.map((set) => set.r || 0)) : Math.min(...sets.map((set) => set.r || 0));
+    const lowest = ranged.length ? Math.min(...ranged.map(setReps)) : Math.min(...sets.map(setReps));
     if (lowest < minReps) {
       return {
         weight: held,
@@ -4701,6 +4860,7 @@ var TrainEngine = (() => {
     const perWeek2 = Math.max(1, Math.floor(scenario.sessionsPerWeek || 1));
     const setCount = Math.max(1, Math.floor(scenario.setsPerSession || 1));
     const spacing = Math.max(1, Math.floor(7 / perWeek2));
+    const unit = scenario.exercise.unit || "lb";
     let dayOffset = 1;
     for (let week = 0; week < weeks; week++) {
       const deloadWeek = !!scenario.deloadEvery && (week + 1) % scenario.deloadEvery === 0;
@@ -4714,7 +4874,10 @@ var TrainEngine = (() => {
         working.push({
           date,
           kg: weight,
-          sets: Array.from({ length: setCount }, () => ({ w: weight, r: reps }))
+          unit,
+          sets: Array.from({ length: setCount }, () => ({
+            measures: { load: { value: weight, unit }, reps: { value: reps } }
+          }))
         });
       }
     }
@@ -4739,7 +4902,7 @@ var TrainEngine = (() => {
     for (const entry of entries) {
       for (const set of entry.sets || []) {
         if (set.warmup) continue;
-        const e1 = epley1RM(set.w ?? entry.kg ?? 0, set.r ?? 0);
+        const e1 = epley1RM(setWeight(entry, set), setReps(set));
         if (e1 != null && e1 > best) best = e1;
       }
     }
@@ -4798,7 +4961,7 @@ var TrainEngine = (() => {
     const targetReps = prediction.reps ?? 0;
     const loaded = topWorkingWeight(entry);
     if (loaded < targetWeight) return "missed_high";
-    const reps = workingSets(entry).map((s) => s.r || 0);
+    const reps = workingSets(entry).map(setReps);
     const lowest = reps.length ? Math.min(...reps) : 0;
     if (lowest >= targetReps + EASY_MARGIN) return "missed_low";
     return lowest >= targetReps ? "hit" : "missed_high";
@@ -5235,7 +5398,7 @@ var TrainEngine = (() => {
         if (!found.length) return NOTHING;
         let total = 0;
         for (const { entry } of found) {
-          for (const set of workingSets(entry)) total += setWeight(entry, set) * (set.r || 0);
+          for (const set of workingSets(entry)) total += setWeight(entry, set) * setReps(set);
         }
         return { value: Math.round(total), samples: found.length, estimated: false };
       }
@@ -5248,7 +5411,7 @@ var TrainEngine = (() => {
         const best = /* @__PURE__ */ new Map();
         for (const { id, entry } of found) {
           for (const set of workingSets(entry)) {
-            const reps = set.r || 0;
+            const reps = setReps(set);
             if (!reps || reps > 10) continue;
             const e1 = setWeight(entry, set) * (1 + reps / 30);
             if (e1 > (best.get(id) || 0)) best.set(id, e1);
@@ -5271,7 +5434,7 @@ var TrainEngine = (() => {
         const values = [];
         for (const { entry } of entriesIn(ctx, w)) {
           const set = amrapOf(entry);
-          if (set && typeof set.r === "number") values.push(set.r);
+          if (set && measuresOf(set).reps) values.push(setReps(set));
         }
         if (!values.length) return NOTHING;
         return { value: round7(mean4(values)), samples: values.length, estimated: false };
@@ -5488,18 +5651,19 @@ var TrainEngine = (() => {
       rpe: typeof set.rpe === "number" && Number.isFinite(set.rpe) ? set.rpe : null,
       amrap: isAmrapSet(set) || set.amrap === true
     };
+    const held = measuresOf(set);
     switch (kind) {
       case "time":
-        return { ...base, seconds: set.s || 0 };
+        return { ...base, seconds: setSeconds(set) };
       case "distance":
-        return { ...base, metres: set.m || 0 };
+        return { ...base, metres: setMetres(set) };
       case "time_distance":
-        return { ...base, metres: set.m || 0, seconds: set.s || 0 };
+        return { ...base, metres: setMetres(set), seconds: setSeconds(set) };
       case "reps_only":
       case "bodyweight":
-        return { ...base, reps: set.r || 0 };
+        return { ...base, reps: setReps(set) };
       default:
-        return { ...base, weight: typeof set.w === "number" ? set.w : 0, reps: set.r || 0 };
+        return { ...base, weight: (held.load || held.assistance)?.value || 0, reps: setReps(set) };
     }
   }
   function lastSessionFor(history, now) {
@@ -5641,10 +5805,10 @@ var TrainEngine = (() => {
     const barLoads = (working - bar2) / bar2;
     return Math.min(MAX_RAMP_SETS, Math.max(MIN_RAMP_SETS, 1 + Math.round(barLoads)));
   }
-  var LOADED_KINDS = ["reps_weight", "weighted_bodyweight"];
+  var LOADED_KINDS2 = ["reps_weight", "weighted_bodyweight"];
   function warmupRamp(request) {
     const kind = request.kind || DEFAULT_SET_KIND;
-    if (!LOADED_KINDS.includes(kind)) return [];
+    if (!LOADED_KINDS2.includes(kind)) return [];
     const working = request.workingLb;
     if (typeof working !== "number" || !Number.isFinite(working) || working <= 0) return [];
     const config = request.plates;
@@ -5940,7 +6104,7 @@ var TrainEngine = (() => {
     add("hard_sets", hardSets, "sets", "measured");
     let tonnage = 0;
     for (const entry of worked) {
-      for (const set of workingSets(entry)) tonnage += setWeight(entry, set) * (set.r || 0);
+      for (const set of workingSets(entry)) tonnage += setWeight(entry, set) * setReps(set);
     }
     add("tonnage", Math.round(tonnage), "lb", "derived");
     const rows = attribute(ctx.history || {}, ctx.index || {}).filter((r) => r.date === date);
@@ -6124,7 +6288,7 @@ var TrainEngine = (() => {
   function foldByDate(rows) {
     const byDate = /* @__PURE__ */ new Map();
     for (const raw of rows) {
-      const row = raw;
+      const row = migrateEntry(raw);
       const date = String(row.date);
       const existing = byDate.get(date);
       if (existing) {
@@ -6132,7 +6296,11 @@ var TrainEngine = (() => {
           ...existing.sets || [],
           ...row.sets || []
         ];
-        if (typeof row.kg === "number" && row.kg > (existing.kg || 0)) existing.kg = row.kg;
+        if (typeof row.kg === "number") {
+          const to = existing.unit || "lb";
+          const kg = convertWeight(row.kg, row.unit || "lb", to);
+          if (kg > (existing.kg || 0)) existing.kg = kg;
+        }
       } else {
         byDate.set(date, { ...row });
       }
@@ -6637,10 +6805,12 @@ Say that back in one short sentence, in the second person, keeping the number ex
       const kind = kindOf(row);
       const set = { imported: source, warmup: row.warmup || void 0 };
       if (kind !== "reps_weight") set.kind = kind;
-      if (row.weight !== void 0) set.w = row.weight;
-      if (row.reps !== void 0) set.r = row.reps;
-      if (row.seconds !== void 0) set.s = row.seconds;
-      if (row.metres !== void 0) set.m = row.metres;
+      const measures = {};
+      if (row.weight !== void 0) measures.load = { value: row.weight, unit };
+      if (row.reps !== void 0) measures.reps = { value: row.reps };
+      if (row.seconds !== void 0) measures.duration = { value: row.seconds, unit: "s" };
+      if (row.metres !== void 0) measures.distance = { value: row.metres, unit: "m" };
+      set.measures = measures;
       if (row.rpe !== void 0) set.rpe = row.rpe;
       entry.sets.push(set);
       if (!row.warmup && (row.weight || 0) > entry.kg) entry.kg = row.weight || 0;
@@ -6685,7 +6855,7 @@ Say that back in one short sentence, in the second person, keeping the number ex
     for (const entry of readableEntries(entries)) {
       let best = 0;
       for (const set of workingSets(entry)) {
-        const value = epley1RM(setWeight(entry, set), set.r || 0);
+        const value = epley1RM(setWeight(entry, set), setReps(set));
         if (value != null && value > best) best = value;
       }
       if (best > 0) points.push({ date: entry.date, value: Math.round(best * 10) / 10 });
@@ -6745,7 +6915,7 @@ Say that back in one short sentence, in the second person, keeping the number ex
           if (entry.date < from || entry.date > to) continue;
           for (const set of workingSets(entry)) {
             sets++;
-            tonnage += setWeight(entry, set) * (set.r || 0);
+            tonnage += setWeight(entry, set) * setReps(set);
           }
         }
       }
@@ -7009,6 +7179,10 @@ function migrateHistorySessionIds(){
     }
   }
 }
+/* Every stored set as measures: each number with its unit and what it
+   measures (docs/measure-model.md). Called at the same three places as the
+   migration above, for the same reason. Running it again changes nothing. */
+function migrateMeasures(){ STATE.history = TrainEngine.migrateHistory(STATE.history); }
 /* A custom increment set before this field's rename is saved under the old
    key, and incrementFor only ever reads the new one — without this, that
    athlete's explicit override would silently stop applying and progression
@@ -7458,12 +7632,12 @@ function classifySet(e, idx){ const s=e.log[idx]; if(!s) return 'empty'; if(s.fa
    Absent warmup reads false, so everything already logged stays working. */
 function logIsWorking(s){ return !!s && !s.fail && s.warmup!==true; }
 function logWorking(e){ return e.log.filter(logIsWorking); }
+/* The one place the stored word for the unit on screen is decided. */
+function weightUnit(){ return STATE.unit==='kg'?'kg':'lb'; }
 /* Today's session as a history entry, so engine readers see one shape. */
 function todayEntry(e){
-  return { date:today, kg:e.kg, sessionId:curSession().id, sets:e.log.filter(Boolean).map(s=>({
-    w:s.kg, r:s.reps, s:s.s, m:s.m, kind:s.kind, perSide:s.perSide, assisted:s.assisted,
-    fail:s.fail, warmup:s.warmup,
-  })) };
+  return { date:today, kg:e.kg, unit:weightUnit(), sessionId:curSession().id,
+    sets:e.log.filter(Boolean).map(s=>TrainEngine.setFromLog(s, weightUnit())) };
 }
 /* Estimated 1RM is the canonical record — it ranks 245×3 above 225×5 the
    way a lifter already reads their own training, and it does not fire
@@ -8829,7 +9003,7 @@ function sidesPrefillFor(e, idx, logged, prefillKg, prefillR){
   /* Prefill each side from the last time that side was logged, so a
      lifter who is consistently uneven is not retyping the gap. */
   const last=(histFor(e).filter(x=>!x.off).slice(-1)[0]||null);
-  const prior=last ? (last.sets||[]).map(s=>s.sides).filter(Boolean).slice(-1)[0] : null;
+  const prior=last ? (last.sets||[]).map(s=>TrainEngine.logFromSet(s, last, weightUnit()).sides).filter(Boolean).slice(-1)[0] : null;
   if(prior) return prior;
   return { left:{ w:prefillKg, r:prefillR }, right:{ w:prefillKg, r:prefillR } };
 }
@@ -9214,24 +9388,7 @@ function rollupFor(e, date){
     /* Every field the kind uses travels into history, including the kind
        itself — that is what lets an old row stay readable after the lift's
        kind is changed, instead of being reinterpreted in a new unit. */
-    const sets=e.log.filter(s=>s).map(s=>{
-      const row={ fail:s.fail||undefined, warmup:s.warmup||undefined };
-      if(s.kind && s.kind!=='reps_weight') row.kind=s.kind;
-      if(s.kg!=null) row.w=s.kg;
-      if(s.reps!=null) row.r=s.reps;
-      if(s.s!=null) row.s=s.s;
-      if(s.m!=null) row.m=s.m;
-      if(s.perSide) row.perSide=true;
-      if(s.assisted) row.assisted=true;
-      if(s.amrap) row.amrap=true;
-      if(s.sides) row.sides=s.sides;
-      if(s.at!=null) row.at=s.at;
-      /* Only ever set by the importer and by migrations. A row that
-         carries it is refused by every timing read. */
-      if(s.atEstimated) row.atEstimated=true;
-      if(s.rpe!=null) row.rpe=s.rpe;
-      return row;
-    });
+    const sets=e.log.filter(Boolean).map(s=>TrainEngine.setFromLog(s, weightUnit()));
     const working=logWorking(e);
     /* The entry's weight is the WORKING weight. Falling back to any
        logged row lets a session that is so far only warm-ups record a
@@ -9252,7 +9409,7 @@ function rollupFor(e, date){
        unmarked row means "written before this field existed", and a live
        write happening now is never that. */
     const row={date, kg: top ? top.kg : prescription(e).kg, sets, sessionId: sid,
-      unit: STATE.unit==='kg'?'kg':'lb'};
+      unit: weightUnit()};
     if(e.group) row.group=e.group;
     h.push(row);
     h.sort((a,b)=>a.date.localeCompare(b.date));
@@ -9889,6 +10046,7 @@ function runImport(text, unit, status){
     if((STATE.finishedDates||[]).indexOf(entry.date)<0){ STATE.finishedDates=STATE.finishedDates||[]; STATE.finishedDates.push(entry.date); }
   });
   migrateHistorySessionIds();
+  migrateMeasures();
   rederiveFromHistory();
   /* Every day the import touched, oldest first — a backdated edit changes
      what was true on those days, and a consumer holding the old payload
@@ -9934,11 +10092,10 @@ function editPastSession(id, date){
   const draft={
     id, name:STATE.exerciseNames[id]||id, kind,
     sessionId: existing ? existing.sessionId : newSessionId(),
-    log:(existing? (existing.sets||[]) : []).map(row=>({
-      kind:row.kind||kind, kg:row.w, reps:row.r, s:row.s, m:row.m,
-      warmup:row.warmup, fail:row.fail, rpe:row.rpe,
-      perSide:row.perSide, assisted:row.assisted,
-    })),
+    /* Shown, and saved again, in the unit on screen. Copying the bare
+       number would relabel a row that was logged in the other one. */
+    log:(existing? (existing.sets||[]) : []).map(set=>
+      Object.assign({ kind }, TrainEngine.logFromSet(set, existing, weightUnit()))),
   };
   const rowsHtml=()=> draft.log.map((row,i)=>
     '<div class="wcItem"><span class="wcTxt">'+(i+1)+'.</span>'
@@ -10134,6 +10291,7 @@ function openSettings(){
           snapshotNow('before restore');
           Object.assign(STATE, out.state);
           migrateHistorySessionIds();
+          migrateMeasures();
           migrateCustomLibIncrementKey();
           rederiveFromHistory(); saveState();
           restoreStatus.style.color='var(--signal)';
@@ -10236,7 +10394,7 @@ function drawHistory(e, active, setActive){
   drawStats(e);
   drawTable(e, all);
 }
-function topReps(s){ const d=(s.sets||[]).filter(x=>!x.fail).map(x=>x.r); return d.length?Math.max(...d):0; }
+function topReps(s){ const d=(s.sets||[]).filter(x=>!x.fail).map(TrainEngine.setReps); return d.length?Math.max(...d):0; }
 function setCount(s){ return (s.sets||[]).length; }
 function drawChart(e, list, active){
   const plot=$('#hplot'), cap=$('#hcap');
@@ -11227,7 +11385,7 @@ function exportCSV(){
   Object.keys(STATE.history||{}).forEach(id=>{
     const name=(STATE.exerciseNames&&STATE.exerciseNames[id])||id;
     (STATE.history[id]||[]).forEach(e=>{
-      const reps=(e.sets||[]).map(s=>s.fail?'F':s.r).join('|');
+      const reps=(e.sets||[]).map(s=>s.fail?'F':(TrainEngine.setReps(s)||'')).join('|');
       const flags=(e.sets||[]).map(s=>s.warmup?'W':'-').join('|');
       rows.push([e.date, name, e.kg, reps, flags, TrainEngine.workingSets(e).length, Math.round(TrainEngine.workingVolume(e).load)]);
     });
@@ -11317,7 +11475,9 @@ function openSessionAt(date){
     const full=(STATE.history[id]||[]).filter(x=>!x.off).slice().sort((a,b)=>a.date.localeCompare(b.date));
     full.forEach(entry=>{
       if(entry.date!==date) return;
-      const sets=TrainEngine.workingSets(entry);
+      /* In the unit on screen, since that is the word printed beside it. */
+      const shown=TrainEngine.normalizeHistoryUnit([entry], weightUnit())[0];
+      const sets=TrainEngine.workingSets(shown).map(s=>TrainEngine.logFromSet(s, shown, weightUnit()));
       if(!sets.length) return;
       rows.push({ id, name:(STATE.exerciseNames||{})[id]||id, entry, sets, full });
     });
@@ -11332,7 +11492,7 @@ function openSessionAt(date){
           const pr=entryIsPR(r.id, r.entry, r.full);
           const setLine=s=> kind==='time' ? '<span class="num">'+(s.s||0)+'</span>s'
             : kind==='distance' ? '<span class="num">'+(s.m||0)+'</span>m'
-            : '<span class="num">'+(s.w||0)+'</span> '+STATE.unit+'×<span class="num">'+(s.r||0)+'</span>';
+            : '<span class="num">'+(s.kg||0)+'</span> '+STATE.unit+'×<span class="num">'+(s.reps||0)+'</span>';
           return '<div class="swapItem">'
             + (pr?'<span class="best-w" aria-label="record">'+svg('<path d="M12 3.5l2.5 5.1 5.6.8-4 3.9 1 5.6L12 16.9 6.9 18.9l1-5.6-4-3.9 5.6-.8z"/>')+'</span>':'')
             + '<span class="nm">'+escapeHtml(r.name)+'</span>'
@@ -11772,8 +11932,9 @@ function entryIsPR(id, entry, full){
   const [y,m,d]=entry.date.split('-').map(Number);
   const now=new Date(y,m-1,d,12).getTime();
   return (entry.sets||[]).some(set=>{
+    const held=TrainEngine.logFromSet(set, entry, entry.unit||'lb');
     const candidate={
-      kind: set.kind||kind, weight:set.w, reps:set.r, seconds:set.s, metres:set.m,
+      kind: set.kind||kind, weight:held.kg, reps:held.reps, seconds:held.s, metres:held.m,
       assisted: set.assisted||assistedFlag, warmup:set.warmup, fail:set.fail, e1rmValid,
     };
     return TrainEngine.classifyPR(historyUpToHere, candidate, now, entry.unit||'lb').kind!==null;
@@ -12102,6 +12263,7 @@ function spawnParticles(root){
   STATE.templates = STATE.templates || [];
   STATE.history = STATE.history || {};
   migrateHistorySessionIds();
+  migrateMeasures();
   STATE.deloadStates = STATE.deloadStates || {};
   STATE.deloadExclusions = STATE.deloadExclusions || [];
   STATE.aliases = STATE.aliases || {};

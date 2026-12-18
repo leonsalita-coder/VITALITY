@@ -42,7 +42,8 @@ import { attribute, type ExerciseIndex, type History } from './analysis'
 import { readableEntries, amrapOf } from './sets'
 import { medianRest } from './timing'
 import { otherLoadOf, type OtherEntry } from './other'
-import { workingRpe, workingSets, setWeight } from './sets'
+import { measuresOf } from './measures'
+import { workingRpe, workingSets, setReps, setWeight } from './sets'
 import {
   asPercent, baselineWindow, daysBetween, inWindow, rollingWindow,
   deltaOf, type Delta, type Window,
@@ -144,7 +145,7 @@ function readRaw(metric: MetricId, ctx: WeeklyContext, w: Window): Reading {
       if (!found.length) return NOTHING
       let total = 0
       for (const { entry } of found) {
-        for (const set of workingSets(entry)) total += setWeight(entry, set) * (set.r || 0)
+        for (const set of workingSets(entry)) total += setWeight(entry, set) * setReps(set)
       }
       return { value: Math.round(total), samples: found.length, estimated: false }
     }
@@ -157,7 +158,7 @@ function readRaw(metric: MetricId, ctx: WeeklyContext, w: Window): Reading {
       const best = new Map<string, number>()
       for (const { id, entry } of found) {
         for (const set of workingSets(entry)) {
-          const reps = set.r || 0
+          const reps = setReps(set)
           if (!reps || reps > 10) continue
           const e1 = setWeight(entry, set) * (1 + reps / 30)
           if (e1 > (best.get(id) || 0)) best.set(id, e1)
@@ -184,7 +185,7 @@ function readRaw(metric: MetricId, ctx: WeeklyContext, w: Window): Reading {
       const values: number[] = []
       for (const { entry } of entriesIn(ctx, w)) {
         const set = amrapOf(entry)
-        if (set && typeof set.r === 'number') values.push(set.r)
+        if (set && measuresOf(set).reps) values.push(setReps(set))
       }
       if (!values.length) return NOTHING
       return { value: round(mean(values)), samples: values.length, estimated: false }

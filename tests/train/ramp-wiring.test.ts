@@ -164,13 +164,13 @@ describe('a ramp is invisible to every downstream read', () => {
     const r = logged()
     const warmups = r.sets.filter((s: any) => s.warmup)
     expect(warmups.length).toBeGreaterThan(0)
-    expect(warmups.every((s: any) => s.w < 315)).toBe(true)
+    expect(warmups.every((s: any) => s.measures.load.value < 315)).toBe(true)
   })
 
   it('counts only the working sets toward volume', () => {
     const r = logged()
     const working = r.sets.filter((s: any) => !s.warmup)
-    const expected = working.reduce((n: number, s: any) => n + s.w * s.r, 0)
+    const expected = working.reduce((n: number, s: any) => n + s.measures.load.value * s.measures.reps.value, 0)
     expect(r.volume.load).toBe(expected)
     /* Not a fixed total, because the tile's prefill climbs WITHIN a
        session — set two of a clean session prefills five pounds above set
@@ -179,8 +179,8 @@ describe('a ramp is invisible to every downstream read', () => {
        have been asserting a bug is absent when it is not. What this test
        is for is that not one pound of the ramp is in that number. */
     expect(r.volume.load).toBe(r.sets.filter((s: any) => !s.warmup)
-      .reduce((n: number, s: any) => n + s.w * s.r, 0))
-    expect(working.every((s: any) => s.w >= 315)).toBe(true)
+      .reduce((n: number, s: any) => n + s.measures.load.value * s.measures.reps.value, 0))
+    expect(working.every((s: any) => s.measures.load.value >= 315)).toBe(true)
   })
 
   it('leaves the next suggestion reading the work, not the bar', () => {

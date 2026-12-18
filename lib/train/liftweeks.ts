@@ -22,7 +22,7 @@
  */
 
 import { epley1RM } from './records'
-import { workingSets, type HistoryEntry } from './sets'
+import { setReps, setWeight, workingSets, type HistoryEntry } from './sets'
 import { dateKey, daysBetween } from './windows'
 
 /**
@@ -49,7 +49,7 @@ export function bestE1rm(entry: HistoryEntry | null | undefined): number | null 
   if (!entry || entry.off) return null
   let best = 0
   for (const set of workingSets(entry)) {
-    const e1 = epley1RM(set.w ?? entry.kg ?? 0, set.r ?? 0)
+    const e1 = epley1RM(setWeight(entry, set), setReps(set))
     /* `>` and `>=` are equivalent here — both leave the same number when
        two sets tie — so mutation testing reports that flip as a
        permanent survivor. Equivalent mutation, not a gap. */

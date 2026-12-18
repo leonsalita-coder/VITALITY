@@ -126,7 +126,7 @@ describe('three clean sets all prefill the same weight', () => {
         for (var i = 0; i < 3; i++) {
           document.querySelectorAll('.pill')[i].querySelector('.pillHit').click();
         }
-        return STATE.history.squat[STATE.history.squat.length - 1].sets.map(function(s){ return s.w; });
+        return STATE.history.squat[STATE.history.squat.length - 1].sets.map(function(s){ return s.measures.load.value; });
       })()`)
     expect(stored).toEqual([320, 320, 320])
   })

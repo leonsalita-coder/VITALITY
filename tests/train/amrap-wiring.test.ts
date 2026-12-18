@@ -119,7 +119,7 @@ describe('arming it carries the flag into history', () => {
     expect(stored.length).toBe(3)
     expect(stored[0].amrap).toBeUndefined()
     expect(stored[2].amrap).toBe(true)
-    expect(stored[2].r).toBe(12)
+    expect(stored[2].measures.reps).toEqual({ value: 12 })
   })
 
   it('an unarmed session stores no flag anywhere', () => {

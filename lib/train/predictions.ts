@@ -31,7 +31,7 @@
  * Pure and DOM-free.
  */
 
-import { topWorkingSeconds, topWorkingMetres, topWorkingWeight, workingSets } from './sets'
+import { setReps, topWorkingSeconds, topWorkingMetres, topWorkingWeight, workingSets } from './sets'
 import type { HistoryEntry } from './sets'
 import type { ProgressionBasis } from './progression'
 import type { ReadinessVerdict } from './readiness'
@@ -117,7 +117,7 @@ export function scorePrediction(
 
   /* The LOWEST working set decides, not the best one — a prediction of
      three sets of five is met by three sets of five, not by one. */
-  const reps = workingSets(entry).map((s) => s.r || 0)
+  const reps = workingSets(entry).map(setReps)
   const lowest = reps.length ? Math.min(...reps) : 0
   if (lowest >= targetReps + EASY_MARGIN) return 'missed_low'
   return lowest >= targetReps ? 'hit' : 'missed_high'

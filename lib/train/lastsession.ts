@@ -25,8 +25,9 @@
  * Pure and DOM-free.
  */
 
+import { measuresOf } from './measures'
 import {
-  entryKind, isAmrapSet,
+  entryKind, isAmrapSet, setMetres, setReps, setSeconds,
   type HistoryEntry, type HistorySet, type SetKind,
 } from './sets'
 
@@ -65,18 +66,19 @@ function shapeOf(set: HistorySet, kind: SetKind): LastSet {
   /* Only the fields this kind actually measures. Carrying a weight of
      zero on a plank would invite a caller to render "0 lb × 60s", which
      is the app inventing a number nobody logged. */
+  const held = measuresOf(set)
   switch (kind) {
     case 'time':
-      return { ...base, seconds: set.s || 0 }
+      return { ...base, seconds: setSeconds(set) }
     case 'distance':
-      return { ...base, metres: set.m || 0 }
+      return { ...base, metres: setMetres(set) }
     case 'time_distance':
-      return { ...base, metres: set.m || 0, seconds: set.s || 0 }
+      return { ...base, metres: setMetres(set), seconds: setSeconds(set) }
     case 'reps_only':
     case 'bodyweight':
-      return { ...base, reps: set.r || 0 }
+      return { ...base, reps: setReps(set) }
     default:
-      return { ...base, weight: typeof set.w === 'number' ? set.w : 0, reps: set.r || 0 }
+      return { ...base, weight: (held.load || held.assistance)?.value || 0, reps: setReps(set) }
   }
 }
 

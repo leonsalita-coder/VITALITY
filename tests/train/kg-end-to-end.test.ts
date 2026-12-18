@@ -81,7 +81,7 @@ describe('a kg athlete, imported history through a rendered PR', () => {
        written 185.19 (84 * LB_PER_KG) here, silently. */
     expect(imported.rows[0].kg).toBe(84)
     expect(imported.rows[0].unit).toBe('kg')
-    expect(imported.rows[0].sets.every((s: any) => s.w === 84)).toBe(true)
+    expect(imported.rows[0].sets.every((s: any) => s.measures.load.value === 84 && s.measures.load.unit === 'kg')).toBe(true)
 
     /* Step 2 — PROGRESSION. Suggesting off the imported history, in kg,
        with real plate maths — plateConfig() is kg-native (a 20 kg bar),

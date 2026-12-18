@@ -25,6 +25,7 @@
  */
 
 import { resolveExercise, type ResolveOptions } from './identity'
+import type { Measures } from './measures'
 import type { HistorySet, SetKind } from './sets'
 import type { WeightUnit } from './units'
 
@@ -40,7 +41,7 @@ export interface ImportedEntry {
   exerciseId: string
   displayName: string
   kg: number
-  /** What `kg` and every set's `w` actually are: the source's own unit. */
+  /** What `kg` and every set's load actually are: the source's own unit. */
   unit: WeightUnit
   sets: ImportedSet[]
 }
@@ -247,10 +248,12 @@ export function importCsv(text: string, opts: ImportOptions = {}): ImportResult 
     const kind = kindOf(row)
     const set: ImportedSet = { imported: source, warmup: row.warmup || undefined }
     if (kind !== 'reps_weight') set.kind = kind
-    if (row.weight !== undefined) set.w = row.weight
-    if (row.reps !== undefined) set.r = row.reps
-    if (row.seconds !== undefined) set.s = row.seconds
-    if (row.metres !== undefined) set.m = row.metres
+    const measures: Measures = {}
+    if (row.weight !== undefined) measures.load = { value: row.weight, unit }
+    if (row.reps !== undefined) measures.reps = { value: row.reps }
+    if (row.seconds !== undefined) measures.duration = { value: row.seconds, unit: 's' }
+    if (row.metres !== undefined) measures.distance = { value: row.metres, unit: 'm' }
+    set.measures = measures
     if (row.rpe !== undefined) set.rpe = row.rpe
     entry.sets.push(set)
     if (!row.warmup && (row.weight || 0) > entry.kg) entry.kg = row.weight || 0

@@ -160,7 +160,8 @@ describe('normalizeHistoryUnit', () => {
     const [kgRow, lbRow] = normalizeHistoryUnit(rows, 'lb')
     expect(kgRow.unit).toBe('lb')
     expect(kgRow.kg).toBeCloseTo(220.46, 1)
-    expect(kgRow.sets![0].w).toBeCloseTo(220.46, 1)
+    expect(kgRow.sets![0].measures!.load!.value).toBeCloseTo(220.46, 1)
+    expect(kgRow.sets![0].measures!.load!.unit).toBe('lb')
     expect(lbRow).toEqual(rows[1])
   })
 

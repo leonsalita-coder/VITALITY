@@ -22,7 +22,7 @@ export type ProgressionBasis = 'clean' | 'miss' | 'deload' | 'layoff' | 'new' | 
 export type LoadingStyle = 'barbell' | 'dumbbell' | 'stack' | 'free'
 
 import {
-  DEFAULT_SET_KIND, entryKind, normalizeHistoryUnit, rangeSets, setWeight, topWorkingMetres,
+  DEFAULT_SET_KIND, entryKind, normalizeHistoryUnit, rangeSets, setReps, setWeight, topWorkingMetres,
   topWorkingReps, topWorkingSeconds, topWorkingWeight, workingRpe, workingSets,
   type HistoryEntry, type HistorySet, type SetKind, type WeightUnit,
 } from './sets'
@@ -554,8 +554,8 @@ function suggestLoad(
   }
 
   const lowest = ranged.length
-    ? Math.min(...ranged.map((set) => set.r || 0))
-    : Math.min(...sets.map((set) => set.r || 0))
+    ? Math.min(...ranged.map(setReps))
+    : Math.min(...sets.map(setReps))
   if (lowest < minReps) {
     return {
       weight: held,

@@ -5,7 +5,7 @@ import { indexFrom, analyse } from '../../lib/train/analysis'
 import { acuteChronic } from '../../lib/train/load'
 import { bestE1RM } from '../../lib/train/records'
 import { e1rmSeries } from '../../lib/train/series'
-import { workingVolume } from '../../lib/train/sets'
+import { setReps, setWeight, workingVolume, type HistorySet } from '../../lib/train/sets'
 import { currentWeekStreak } from '../../lib/train/streaks'
 import type { History } from '../../lib/train/analysis'
 import { localToday } from '../helpers/clock'
@@ -71,7 +71,7 @@ function metricsFor(history: History) {
   return {
     volume: workingVolume(squat[squat.length - 1] as never, {}),
     tonnage: squat.reduce(
-      (t, e: never) => t + (e as { sets: { w: number; r: number }[] }).sets.reduce((s, x) => s + x.w * x.r, 0), 0),
+      (t, e: never) => t + (e as { sets: HistorySet[] }).sets.reduce((s, x) => s + setWeight(e, x) * setReps(x), 0), 0),
     streak: currentWeekStreak(FINISHED_DATES, 4, NOW),
     e1rm: bestE1RM(squat as never),
     e1rmSeriesLength: e1rmSeries(squat as never).length,
@@ -154,14 +154,15 @@ it('BEFORE vs AFTER: every derived metric is byte-identical post-migration', () 
   expect(after).toEqual(BEFORE)
 })
 
-it('does not touch anything but sessionId — same sets, same weights, same reps', () => {
+it('changes only sessionId and the shape of a set — same sets, same weights, same reps', () => {
   const before = RAW_HISTORY.squat as never[]
   const after = JSON.parse(run(`JSON.stringify(STATE.history.squat)`))
   expect(after).toHaveLength(before.length)
   for (let i = 0; i < before.length; i++) {
-    const b = before[i] as { date: string; kg: number; sets: unknown[] }
+    const b = before[i] as { date: string; kg: number; sets: { w: number; r: number }[] }
     expect(after[i].date).toBe(b.date)
     expect(after[i].kg).toBe(b.kg)
-    expect(after[i].sets).toEqual(b.sets)
+    expect(after[i].sets).toEqual(b.sets.map(({ w, r }) =>
+      ({ measures: { load: { value: w, unit: 'lb' }, reps: { value: r } } })))
   }
 })

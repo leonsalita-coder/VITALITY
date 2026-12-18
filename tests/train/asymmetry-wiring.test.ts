@@ -129,7 +129,10 @@ describe('logging per limb', () => {
 
   it('stores both sides', () => {
     const stored = run(logUneven)
-    expect(stored.sides).toEqual({ left: { w: 60, r: 8 }, right: { w: 50, r: 8 } })
+    expect(stored.sides).toEqual({
+      left: { load: { value: 60, unit: 'lb' }, reps: { value: 8 } },
+      right: { load: { value: 50, unit: 'lb' }, reps: { value: 8 } },
+    })
   })
 
   it('drops perSide, so volume is not doubled on top', () => {

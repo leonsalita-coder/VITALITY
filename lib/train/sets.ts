@@ -1,4 +1,5 @@
 import { bodyweightLoad } from './bodyweight'
+import { convertDistance, limbMeasures, measuresInUnit, measuresOf, migrateEntry, type Measures } from './measures'
 import { convertWeight, type WeightUnit } from './units'
 
 export type { WeightUnit }
@@ -34,10 +35,17 @@ export type SetKind =
 export const DEFAULT_SET_KIND: SetKind = 'reps_weight'
 
 export interface HistorySet {
-  /** Reps completed. */
+  /**
+   * What was done: each measure with its unit. Every set written now has
+   * this. The four single-letter fields below are the older shape, still
+   * accepted from a backup or a test fixture and never written. Read
+   * neither directly: use setWeight, setReps, setSeconds and setMetres.
+   */
+  measures?: Measures
+  /** Legacy. Reps completed. */
   r?: number
   /**
-   * Weight for this set specifically, in pounds. Older rows predate
+   * Legacy. Weight for this set specifically, in the row's unit. Older rows predate
    * per-set weight and fall back to the entry's top weight — see
    * setWeight().
    */
@@ -47,9 +55,9 @@ export interface HistorySet {
    * logging a set must never require it, and every consumer degrades to
    * its pre-RPE behaviour when it is absent.
    */
-  /** Seconds held or worked — time and time_distance. */
+  /** Legacy. Seconds held or worked. */
   s?: number
-  /** Metres covered — distance and time_distance. */
+  /** Legacy. Metres covered. */
   m?: number
   /**
    * Taken to technical failure rather than to a rep target.
@@ -84,7 +92,7 @@ export interface HistorySet {
    * work" and is doubled for volume. A set carrying `sides` already
    * holds both limbs, so it is counted once each and never doubled.
    */
-  sides?: { left?: { w?: number; r?: number }; right?: { w?: number; r?: number } }
+  sides?: { left?: Measures | { w?: number; r?: number }; right?: Measures | { w?: number; r?: number } }
   /** Absent means reps_weight. */
   kind?: SetKind
   /**
@@ -235,11 +243,11 @@ export function sidesOf(set: HistorySet | null | undefined): {
 } | null {
   const sides = set && set.sides
   if (!sides || !sides.left || !sides.right) return null
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
-  return {
-    left: { w: num(sides.left.w), r: num(sides.left.r) },
-    right: { w: num(sides.right.w), r: num(sides.right.r) },
+  const limb = (raw: unknown) => {
+    const held = limbMeasures(raw, set, {})
+    return { w: (held.load || held.assistance)?.value || 0, r: held.reps?.value || 0 }
   }
+  return { left: limb(sides.left), right: limb(sides.right) }
 }
 
 /** Logged, not missed, not a warm-up. */
@@ -310,14 +318,28 @@ export function normalizeHistoryUnit(entries: HistoryEntry[], target: WeightUnit
        seen. */
     if (!entry || typeof entry !== 'object') return entry
     const from = entry.unit || 'lb'
-    if (from === target) return entry.unit ? entry : { ...entry, unit: target }
+    const row = migrateEntry(entry)
+    const agrees = (m: Measures) => (m.load || m.assistance || { unit: target }).unit === target
+    /* Asked of every number, not just the row: each one carries its own
+       unit now, and a row that agrees may hold a set that does not. */
+    const settled = from === target && (row.sets || []).every((set) => !set || (
+      agrees(measuresOf(set, row))
+      && (!set.sides || [set.sides.left, set.sides.right].every((l) => agrees(limbMeasures(l, set, row))))))
+    if (settled) return entry.unit ? entry : { ...entry, unit: target }
     return {
-      ...entry,
+      ...row,
       unit: target,
       kg: convertWeight(entry.kg, from, target),
-      sets: (entry.sets || []).map((set) =>
-        typeof set.w === 'number' ? { ...set, w: convertWeight(set.w, from, target) } : set,
-      ),
+      sets: (row.sets || []).map((set) => (!set ? set : {
+        ...set,
+        measures: measuresInUnit(measuresOf(set, row), target),
+        ...(set.sides ? {
+          sides: {
+            left: measuresInUnit(limbMeasures(set.sides.left, set, row), target),
+            right: measuresInUnit(limbMeasures(set.sides.right, set, row), target),
+          },
+        } : {}),
+      })),
     }
   })
 }
@@ -379,7 +401,24 @@ export function setWeight(entry: HistoryEntry, set: HistorySet): number {
      reading the stronger one prescribes a weight the other cannot lift. */
   const limbs = sidesOf(set)
   if (limbs) return Math.min(limbs.left.w, limbs.right.w)
-  return typeof set.w === 'number' ? set.w : entry.kg || 0
+  const held = measuresOf(set, entry)
+  return (held.load || held.assistance)?.value ?? (entry.kg || 0)
+}
+
+/** Reps, or zero for a set that did not count any. */
+export function setReps(set: HistorySet): number {
+  return measuresOf(set).reps?.value || 0
+}
+
+/** Seconds, or zero for a set that was not timed. */
+export function setSeconds(set: HistorySet): number {
+  return measuresOf(set).duration?.value || 0
+}
+
+/** Metres, whatever the distance was logged in, or zero for none. */
+export function setMetres(set: HistorySet): number {
+  const held = measuresOf(set).distance
+  return held ? convertDistance(held.value, held.unit, 'm') : 0
 }
 
 /**
@@ -402,7 +441,7 @@ export function workingVolume(entry: HistoryEntry, opts: VolumeOptions = {}): Vo
       continue
     }
     const sides = isPerSide(set, opts) ? 2 : 1
-    const reps = (set.r || 0) * sides
+    const reps = setReps(set) * sides
     const bw = typeof opts.bodyweightLb === 'number' && opts.bodyweightLb > 0 ? opts.bodyweightLb : null
     /* This validity check is never seen: `factor` only ever feeds into
        bodyweightLoad(), which re-validates with the identical check
@@ -441,14 +480,14 @@ export function workingVolume(entry: HistoryEntry, opts: VolumeOptions = {}): Vo
         totals.reps += reps
         break
       case 'time':
-        totals.seconds += (set.s || 0) * sides
+        totals.seconds += setSeconds(set) * sides
         break
       case 'distance':
-        totals.metres += (set.m || 0) * sides
+        totals.metres += setMetres(set) * sides
         break
       case 'time_distance':
-        totals.seconds += (set.s || 0) * sides
-        totals.metres += (set.m || 0) * sides
+        totals.seconds += setSeconds(set) * sides
+        totals.metres += setMetres(set) * sides
         break
     }
   }
@@ -459,7 +498,7 @@ export function workingVolume(entry: HistoryEntry, opts: VolumeOptions = {}): Vo
 export function topWorkingSeconds(entry: HistoryEntry): number {
   const values = workingSets(entry)
     .filter((set) => setKind(set) === 'time' || setKind(set) === 'time_distance')
-    .map((set) => set.s || 0)
+    .map(setSeconds)
   return values.length ? Math.max(...values) : 0
 }
 
@@ -467,7 +506,7 @@ export function topWorkingSeconds(entry: HistoryEntry): number {
 export function topWorkingMetres(entry: HistoryEntry): number {
   const values = workingSets(entry)
     .filter((set) => setKind(set) === 'distance' || setKind(set) === 'time_distance')
-    .map((set) => set.m || 0)
+    .map(setMetres)
   return values.length ? Math.max(...values) : 0
 }
 
@@ -495,16 +534,16 @@ export function entryScore(
 
   switch (kind) {
     case 'reps_only':
-      return { kind, primary: best((s) => s.r || 0), secondary: best((s) => s.r || 0) }
+      return { kind, primary: best(setReps), secondary: best(setReps) }
     case 'time':
-      return { kind, primary: best((s) => s.s || 0), secondary: 0 }
+      return { kind, primary: best(setSeconds), secondary: 0 }
     case 'distance':
-      return { kind, primary: best((s) => s.m || 0), secondary: 0 }
+      return { kind, primary: best(setMetres), secondary: 0 }
     case 'time_distance': {
-      const metres = best((s) => s.m || 0)
+      const metres = best(setMetres)
       // further is better, and over the same distance faster is better, so
       // the time term is negated to keep "higher is better" true
-      const seconds = sets.length ? Math.min(...sets.map((s) => s.s || Infinity)) : 0
+      const seconds = sets.length ? Math.min(...sets.map((s) => setSeconds(s) || Infinity)) : 0
       return { kind, primary: metres, secondary: Number.isFinite(seconds) ? -seconds : 0 }
     }
     case 'bodyweight':
@@ -517,14 +556,14 @@ export function entryScore(
          arithmetic, so this local guard cannot diverge from that one. */
       const factor = typeof opts.bodyweightFactor === 'number' && opts.bodyweightFactor > 0
         ? opts.bodyweightFactor : 1
-      if (bw == null) return { kind, primary: best((s) => s.r || 0), secondary: best((s) => s.r || 0) }
+      if (bw == null) return { kind, primary: best(setReps), secondary: best(setReps) }
       const load = (s: HistorySet) => bodyweightLoad({
         bodyweightLb: bw,
         factor,
         added: kind === 'weighted_bodyweight' ? setWeight(entry, s) : 0,
         assistance: s.assisted ? setWeight(entry, s) : 0,
       }) || 0
-      return { kind, primary: best(load), secondary: best((s) => s.r || 0) }
+      return { kind, primary: best(load), secondary: best(setReps) }
     }
     default: {
       const assisted = sets.some((s) => s.assisted)
@@ -532,12 +571,12 @@ export function entryScore(
         // the least assistance used is the best set, so the score is its
         // negation — dropping from 40 lb of help to 20 is progress
         const least = sets.length ? Math.min(...sets.map((s) => setWeight(entry, s))) : 0
-        return { kind, primary: -least, secondary: best((s) => s.r || 0) }
+        return { kind, primary: -least, secondary: best(setReps) }
       }
       // with no working sets at all, fall back to the entry's recorded
       // weight so a legacy row keeps reading the way it always did
       const weight = sets.length ? best((s) => setWeight(entry, s)) : entry.kg || 0
-      return { kind, primary: weight, secondary: best((s) => s.r || 0) }
+      return { kind, primary: weight, secondary: best(setReps) }
     }
   }
 }
@@ -550,7 +589,7 @@ export function topWorkingWeight(entry: HistoryEntry): number {
 
 /** Best rep count among the working sets. */
 export function topWorkingReps(entry: HistoryEntry): number {
-  const reps = workingSets(entry).map((set) => set.r || 0)
+  const reps = workingSets(entry).map(setReps)
   return reps.length ? Math.max(...reps) : 0
 }
 

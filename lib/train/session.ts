@@ -31,6 +31,7 @@
  * Pure and DOM-free.
  */
 
+import { measuresOf, type Measures } from './measures'
 import { isWorkingSet, type HistoryEntry } from './sets'
 
 export type SessionState = 'not_started' | 'in_progress' | 'complete' | 'abandoned' | 'rest'
@@ -127,6 +128,16 @@ export interface RepeatTarget {
   assisted?: boolean
 }
 
+/** Only what the set measured: a plank repeated must not come back with a weight. */
+function repeated(held: Measures): RepeatTarget {
+  return {
+    weight: (held.load || held.assistance)?.value,
+    reps: held.reps?.value,
+    seconds: held.duration?.value,
+    metres: held.distance?.value,
+  }
+}
+
 /**
  * The previous session's working sets, ready to drop straight in.
  *
@@ -146,10 +157,7 @@ export function sameAsLastTime(
   const sets = (last.sets || []).filter((s) => isWorkingSet(s))
   if (!sets.length) return null
   return sets.map((s) => ({
-    weight: s.w,
-    reps: s.r,
-    seconds: s.s,
-    metres: s.m,
+    ...repeated(measuresOf(s, last)),
     kind: s.kind,
     perSide: s.perSide,
     assisted: s.assisted,

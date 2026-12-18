@@ -74,7 +74,7 @@ describe('a Hevy export', () => {
   it('tags every row kg, unconverted — Hevy always exports kilograms', () => {
     const bench = out.entries.find((e) => e.exerciseId === 'bench_press')!
     const working = bench.sets.find((s) => !s.warmup)!
-    expect(working.w).toBe(84)
+    expect(working.measures!.load).toEqual({ value: 84, unit: 'kg' })
     expect(bench.unit).toBe('kg')
   })
 
@@ -104,7 +104,7 @@ describe('a Hevy export', () => {
   it('reads a timed hold as a time set', () => {
     const plank = out.entries.find((e) => e.exerciseId === 'plank')!
     expect(plank.sets[0].kind).toBe('time')
-    expect(plank.sets[0].s).toBe(60)
+    expect(plank.sets[0].measures!.duration).toEqual({ value: 60, unit: 's' })
   })
 
   it('resolves names onto canonical ids', () => {
@@ -122,14 +122,14 @@ describe('a Strong export', () => {
 
   it('reads pounds as pounds by default', () => {
     const squat = out.entries.find((e) => e.exerciseId === 'back_squat')!
-    expect(squat.sets[0].w).toBe(225)
+    expect(squat.sets[0].measures!.load).toEqual({ value: 225, unit: 'lb' })
     expect(squat.unit).toBe('lb')
   })
 
   it('tags kg, unconverted, when the athlete says the export was in kilograms', () => {
     const kg = importCsv(STRONG, { strongUnit: 'kg' })
     const squat = kg.entries.find((e) => e.exerciseId === 'back_squat')!
-    expect(squat.sets[0].w).toBe(225)
+    expect(squat.sets[0].measures!.load).toEqual({ value: 225, unit: 'kg' })
     expect(squat.unit).toBe('kg')
   })
 
@@ -364,7 +364,7 @@ describe('which measure a row actually carries', () => {
 describe('the numbers that come off a row', () => {
   it('reads a numeric string', () => {
     const e = importCsv(HEVY).entries.find((x) => x.displayName.match(/Bench/))
-    expect(e?.sets.some((s) => s.r === 5)).toBe(true)
+    expect(e?.sets.some((s) => s.measures?.reps?.value === 5)).toBe(true)
   })
 
   it('leaves a field that is not a number undefined rather than zero', () => {
@@ -376,14 +376,13 @@ describe('the numbers that come off a row', () => {
       'Day,2026-09-14 18:02:00,2026-09-14 19:00:00,Bench Press,1,normal,heavy,5,,,',
     ].join('\n')
     const set = importCsv(csv).entries[0].sets[0]
-    expect(set.w).toBeUndefined()
-    expect(set.r).toBe(5)
+    expect(set.measures).toEqual({ reps: { value: 5 } })
   })
 
   it('omits a measure the row did not carry, rather than writing zero', () => {
     const e = importCsv(HEVY).entries.find((x) => x.displayName === 'Plank')!
-    expect(e.sets[0].s).toBe(60)
-    expect(e.sets[0].w).toBeUndefined()
+    expect(e.sets[0].measures!.duration).toEqual({ value: 60, unit: 's' })
+    expect(e.sets[0].measures).not.toHaveProperty('load')
     expect(e.sets[0].r).toBeUndefined()
   })
 
@@ -392,7 +391,7 @@ describe('the numbers that come off a row', () => {
       'title,start_time,end_time,exercise_title,set_index,set_type,weight_kg,reps,distance_km,duration_seconds,rpe',
       'Day,2026-09-14 18:02:00,2026-09-14 19:00:00,Run,1,normal,,,5,1800,',
     ].join('\n')
-    expect(importCsv(csv).entries[0].sets[0].m).toBe(5000)
+    expect(importCsv(csv).entries[0].sets[0].measures!.distance).toEqual({ value: 5000, unit: 'm' })
   })
 })
 

@@ -29,6 +29,7 @@
  * Pure and DOM-free.
  */
 
+import { measuresOf } from './measures'
 import { readableEntries, amrapOf, type HistoryEntry } from './sets'
 
 /**
@@ -72,10 +73,10 @@ export function amrapSignal(
 ): AmrapSignal | null {
   if (!entry) return null
   const set = amrapOf(entry)
-  if (!set || typeof set.r !== 'number' || !Number.isFinite(set.r)) return null
+  const reps = measuresOf(set).reps?.value
+  if (!set || reps == null) return null
   if (!Number.isFinite(target) || target <= 0) return null
 
-  const reps = set.r
   const surplus = reps - target
 
   if (surplus < 0) {
@@ -116,7 +117,8 @@ export function amrapTrend(history: HistoryEntry[] | null | undefined): AmrapTre
   const reps: number[] = []
   for (const entry of readableEntries(history)) {
     const set = amrapOf(entry)
-    if (set && typeof set.r === 'number' && Number.isFinite(set.r)) reps.push(set.r)
+    const count = measuresOf(set).reps?.value
+    if (count != null) reps.push(count)
   }
   if (reps.length < 2) return null
   const from = reps[0]

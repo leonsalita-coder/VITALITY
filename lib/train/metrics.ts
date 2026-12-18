@@ -54,7 +54,7 @@
 
 import { attribute, type ExerciseIndex, type History } from './analysis'
 import { acuteChronic } from './load'
-import { readableEntries, workingSets, setWeight } from './sets'
+import { readableEntries, workingSets, setReps, setWeight } from './sets'
 import { SANE_BAND } from './load'
 import type { OtherEntry } from './other'
 
@@ -155,7 +155,7 @@ export function publishedMetrics(ctx: MetricsContext): Metric[] {
 
   let tonnage = 0
   for (const entry of worked) {
-    for (const set of workingSets(entry)) tonnage += setWeight(entry, set) * (set.r || 0)
+    for (const set of workingSets(entry)) tonnage += setWeight(entry, set) * setReps(set)
   }
   add('tonnage', Math.round(tonnage), 'lb', 'derived')
 

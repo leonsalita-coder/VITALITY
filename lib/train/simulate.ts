@@ -27,7 +27,7 @@
 import { suggestTarget, type ProgressionExercise } from './progression'
 import { epley1RM } from './records'
 import { dateKey } from './windows'
-import type { HistoryEntry } from './sets'
+import { setReps, setWeight, type HistoryEntry } from './sets'
 
 const DAY_MS = 86_400_000
 
@@ -103,6 +103,10 @@ export function simulate(
   const setCount = Math.max(1, Math.floor(scenario.setsPerSession || 1))
   const spacing = Math.max(1, Math.floor(7 / perWeek))
 
+  /* The projected rows are in the lift's own unit, and say so. Unmarked
+     they read back as pounds, and a kg lift's next step was converted. */
+  const unit = scenario.exercise.unit || 'lb'
+
   let dayOffset = 1
   for (let week = 0; week < weeks; week++) {
     const deloadWeek = !!scenario.deloadEvery && (week + 1) % scenario.deloadEvery === 0
@@ -121,8 +125,10 @@ export function simulate(
 
       sessions.push({ date, weight, reps, sets: setCount, projected: true })
       working.push({
-        date, kg: weight,
-        sets: Array.from({ length: setCount }, () => ({ w: weight, r: reps })),
+        date, kg: weight, unit,
+        sets: Array.from({ length: setCount }, () => ({
+          measures: { load: { value: weight, unit }, reps: { value: reps } },
+        })),
       })
     }
   }
@@ -155,7 +161,7 @@ function bestE1rm(entries: HistoryEntry[]): number {
   for (const entry of entries) {
     for (const set of entry.sets || []) {
       if (set.warmup) continue
-      const e1 = epley1RM(set.w ?? entry.kg ?? 0, set.r ?? 0)
+      const e1 = epley1RM(setWeight(entry, set), setReps(set))
       if (e1 != null && e1 > best) best = e1
     }
   }

@@ -17,6 +17,7 @@ import { readableEntries,
   isWorkingSet,
   normalizeHistoryUnit,
   setKind,
+  setReps,
   setWeight,
   topWorkingMetres,
   topWorkingReps,
@@ -95,7 +96,7 @@ export function bestE1RM(
       // e1RM is a reps_weight idea; assistance is not load
       if (setKind(set) !== 'reps_weight' || set.assisted) continue
       const weight = setWeight(entry, set)
-      const reps = set.r || 0
+      const reps = setReps(set)
       const value = epley1RM(weight, reps)
       if (value == null) continue
       if (!best || value > best.value) best = { value, weight, reps, date: entry.date }
@@ -120,7 +121,7 @@ function bestRepsAtWeight(history: HistoryEntry[], weight: number, opts: BestOpt
   for (const entry of readableEntries(history)) {
     if (!eligible(entry, opts)) continue
     for (const set of workingSets(entry)) {
-      if (setWeight(entry, set) === weight) best = Math.max(best, set.r || 0)
+      if (setWeight(entry, set) === weight) best = Math.max(best, setReps(set))
     }
   }
   return best

@@ -14,6 +14,8 @@
  */
 
 import { CATALOG, type CatalogExercise } from './catalog'
+import { migrateEntry } from './measures'
+import { convertWeight, type WeightUnit } from './units'
 
 /** Gym shorthand, expanded before anything is compared. */
 const ABBREVIATIONS: Record<string, string> = {
@@ -251,7 +253,7 @@ export interface MergeResult {
 function foldByDate(rows: unknown[]): unknown[] {
   const byDate = new Map<string, Record<string, unknown>>()
   for (const raw of rows) {
-    const row = raw as Record<string, unknown>
+    const row = migrateEntry(raw) as Record<string, unknown>
     const date = String(row.date)
     const existing = byDate.get(date)
     if (existing) {
@@ -259,8 +261,13 @@ function foldByDate(rows: unknown[]): unknown[] {
         ...((existing.sets as unknown[]) || []),
         ...((row.sets as unknown[]) || []),
       ]
-      // the heavier of the two recorded top weights survives
-      if (typeof row.kg === 'number' && row.kg > (existing.kg as number || 0)) existing.kg = row.kg
+      // the heavier of the two recorded top weights survives, weighed in the
+      // surviving row's own unit; the sets each carry theirs already
+      if (typeof row.kg === 'number') {
+        const to = (existing.unit as WeightUnit) || 'lb'
+        const kg = convertWeight(row.kg, (row.unit as WeightUnit) || 'lb', to)
+        if (kg > (existing.kg as number || 0)) existing.kg = kg
+      }
     } else {
       byDate.set(date, { ...row })
     }

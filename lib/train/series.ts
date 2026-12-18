@@ -13,7 +13,7 @@
 import { WEEKLY_SET_BAND, type ExerciseIndex, type History } from './analysis'
 import { distribute, type Muscle } from './muscles'
 import { epley1RM } from './records'
-import { readableEntries, setWeight, workingSets, type HistoryEntry } from './sets'
+import { readableEntries, setReps, setWeight, workingSets, type HistoryEntry } from './sets'
 import { deltaOf, rollingWindow } from './windows'
 
 const DAY_MS = 86_400_000
@@ -55,7 +55,7 @@ export function e1rmSeries(entries: HistoryEntry[]): Point[] {
   for (const entry of readableEntries(entries)) {
     let best = 0
     for (const set of workingSets(entry)) {
-      const value = epley1RM(setWeight(entry, set), set.r || 0)
+      const value = epley1RM(setWeight(entry, set), setReps(set))
       if (value != null && value > best) best = value
     }
     if (best > 0) points.push({ date: entry.date, value: Math.round(best * 10) / 10 })
@@ -154,7 +154,7 @@ export function periodComparison(
         if (entry.date < from || entry.date > to) continue
         for (const set of workingSets(entry)) {
           sets++
-          tonnage += setWeight(entry, set) * (set.r || 0)
+          tonnage += setWeight(entry, set) * setReps(set)
         }
       }
     }
