@@ -1472,6 +1472,7 @@ var TrainEngine = (() => {
     deloadDescribable: () => deloadDescribable,
     deloadPlan: () => deloadPlan,
     deltaOf: () => deltaOf,
+    describeMeasure: () => describeMeasure,
     describeOther: () => describeOther,
     describeParameters: () => describeParameters,
     detectPlateau: () => detectPlateau,
@@ -1582,6 +1583,7 @@ var TrainEngine = (() => {
     similarity: () => similarity,
     simulate: () => simulate,
     slugFromName: () => slugFromName,
+    snap: () => snap,
     snapToLoadable: () => snapToLoadable,
     stalenessFor: () => stalenessFor,
     startingWeightFor: () => startingWeightFor,
@@ -4459,6 +4461,7 @@ var TrainEngine = (() => {
   // lib/train/progression.ts
   var DEFAULT_SECONDS_STEP = 5;
   var DEFAULT_METRES_STEP = 10;
+  var DISTANCE_GRID = { m: 5, yd: 5, km: 0.1, mi: 0.1 };
   var LAYOFF_DAYS = 14;
   var DEFAULT_INCREMENT_LB = {
     barbell: 5,
@@ -4507,6 +4510,23 @@ var TrainEngine = (() => {
     const step = stepFor(reference, exercise);
     return tidy3(Math.round(weight / step) * step);
   }
+  function snap(measure, value, exercise, reference = value) {
+    if (!(value > 0)) return 0;
+    switch (measure) {
+      case "load":
+      case "assistance":
+        return snapWeight(value, exercise, reference);
+      case "reps":
+      case "duration":
+        return Math.round(value);
+      case "distance": {
+        const unit = exercise.distanceUnit || "m";
+        const own = unit === "m" && exercise.incrementMetres ? exercise.incrementMetres : Infinity;
+        const grid = Math.min(DISTANCE_GRID[unit], own);
+        return tidy3(Math.round(value / grid) * grid);
+      }
+    }
+  }
   function localMidnight3(dateStr) {
     const [y, m2, d] = dateStr.split("-").map(Number);
     return new Date(y, (m2 || 1) - 1, d || 1).getTime();
@@ -4523,8 +4543,24 @@ var TrainEngine = (() => {
     if (days >= 21) return 0.85;
     return 0.95;
   }
-  function describeWeight(weight, unit = "lb") {
-    return weight > 0 ? `${tidy3(weight)} ${unit}` : "bodyweight";
+  function describeMeasure(measure, value, unit) {
+    switch (measure) {
+      case "load":
+      case "assistance":
+        return value > 0 ? `${tidy3(value)} ${unit || "lb"}` : "bodyweight";
+      case "reps":
+        return `${value} reps`;
+      case "duration": {
+        if (value < 600) return `${tidy3(value)}s`;
+        const whole = Math.round(value);
+        const h = Math.floor(whole / 3600);
+        const two = (n2) => String(n2).padStart(2, "0");
+        const mins = Math.floor(whole % 3600 / 60);
+        return h ? `${h}:${two(mins)}:${two(whole % 60)}` : `${mins}:${two(whole % 60)}`;
+      }
+      case "distance":
+        return !unit || unit === "m" ? `${tidy3(value)}m` : `${tidy3(value)} ${unit}`;
+    }
   }
   function realSessions(history) {
     return (history || []).filter((entry) => entry && !entry.off);
@@ -4549,8 +4585,8 @@ var TrainEngine = (() => {
     return null;
   }
   function rampWeights(prior, days, exercise) {
-    const dropped = snapWeight(prior * layoffFactor(days), exercise, prior);
-    const mid = snapWeight(dropped + (prior - dropped) / 2, exercise, prior);
+    const dropped = snap("load", prior * layoffFactor(days), exercise, prior);
+    const mid = snap("load", dropped + (prior - dropped) / 2, exercise, prior);
     const target = tidy3(prior);
     const plan = [];
     for (const w of [dropped, dropped, mid, target]) {
@@ -4568,14 +4604,14 @@ var TrainEngine = (() => {
     const unit = exercise.unit || "lb";
     const plan = deloadPlan(exercise.deload || null, exercise.trainingAge);
     if (plan.weight != null && exercise.deload) {
-      const weight = snapWeight(plan.weight, exercise, plan.weight);
+      const weight = snap("load", plan.weight, exercise, plan.weight);
       if (exercise.deload.state === "reapproach") {
         return {
           weight,
           reps: minReps,
           basis: "deload",
           estimated: false,
-          reason: `back to ${describeWeight(weight, unit)} \u2014 easing out of the deload`
+          reason: `back to ${describeMeasure("load", weight, unit)} \u2014 easing out of the deload`
         };
       }
       if (exercise.deload.kind === "volume") {
@@ -4585,7 +4621,7 @@ var TrainEngine = (() => {
           reps: minReps,
           basis: "deload",
           estimated: false,
-          reason: `holding at ${describeWeight(weight, unit)} \u2014 ${cut}% fewer sets while recovery catches up`
+          reason: `holding at ${describeMeasure("load", weight, unit)} \u2014 ${cut}% fewer sets while recovery catches up`
         };
       }
       return {
@@ -4595,7 +4631,7 @@ var TrainEngine = (() => {
         estimated: false,
         /* `sessions` absent means the record does not say how far in it
            is, and a record that does not say is at the start. */
-        reason: `holding at ${describeWeight(weight, unit)} \u2014 deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD_SESSIONS}`
+        reason: `holding at ${describeMeasure("load", weight, unit)} \u2014 deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD_SESSIONS}`
       };
     }
     if (!last) {
@@ -4606,7 +4642,7 @@ var TrainEngine = (() => {
           reps: minReps,
           basis: "new",
           estimated: false,
-          reason: `starting at ${describeWeight(weight, unit)} \u2014 first time logging this`
+          reason: `starting at ${describeMeasure("load", weight, unit)} \u2014 first time logging this`
         };
       }
       if (exercise.loading === "barbell") {
@@ -4616,7 +4652,7 @@ var TrainEngine = (() => {
           reps: minReps,
           basis: "new",
           estimated: true,
-          reason: `starting at the empty bar (${describeWeight(bar2, unit)}) \u2014 a standard first weight, not yet tuned to you`
+          reason: `starting at the empty bar (${describeMeasure("load", bar2, unit)}) \u2014 a standard first weight, not yet tuned to you`
         };
       }
       return {
@@ -4645,7 +4681,7 @@ var TrainEngine = (() => {
             reps: minReps,
             basis: "miss",
             estimated: false,
-            reason: `holding at ${describeWeight(held, unit)} \u2014 missed the last set`
+            reason: `holding at ${describeMeasure("load", held, unit)} \u2014 missed the last set`
           };
         }
         const weight = ramp[step2];
@@ -4655,7 +4691,7 @@ var TrainEngine = (() => {
             reps: minReps,
             basis: "layoff",
             estimated: false,
-            reason: `back to ${describeWeight(weight, unit)} \u2014 first session after ${layoff.days} days off`
+            reason: `back to ${describeMeasure("load", weight, unit)} \u2014 first session after ${layoff.days} days off`
           };
         }
         if (weight === ramp[step2 - 1]) {
@@ -4664,7 +4700,7 @@ var TrainEngine = (() => {
             reps: minReps,
             basis: "layoff",
             estimated: false,
-            reason: `holding at ${describeWeight(weight, unit)} \u2014 second session back`
+            reason: `holding at ${describeMeasure("load", weight, unit)} \u2014 second session back`
           };
         }
         const delta2 = tidy3(weight - ramp[step2 - 1]);
@@ -4673,7 +4709,7 @@ var TrainEngine = (() => {
           reps: minReps,
           basis: "layoff",
           estimated: false,
-          reason: `+${delta2} ${unit} \u2014 easing back to your ${describeWeight(layoff.priorWeight, unit)} working weight`
+          reason: `+${delta2} ${unit} \u2014 easing back to your ${describeMeasure("load", layoff.priorWeight, unit)} working weight`
         };
       }
     }
@@ -4683,7 +4719,7 @@ var TrainEngine = (() => {
         reps: minReps,
         basis: "miss",
         estimated: false,
-        reason: `holding at ${describeWeight(held, unit)} \u2014 nothing logged last time`
+        reason: `holding at ${describeMeasure("load", held, unit)} \u2014 nothing logged last time`
       };
     }
     if (!countsForProgression(last)) {
@@ -4692,7 +4728,7 @@ var TrainEngine = (() => {
         reps: minReps,
         basis: "miss",
         estimated: false,
-        reason: `holding at ${describeWeight(held, unit)} \u2014 last session was left unfinished`
+        reason: `holding at ${describeMeasure("load", held, unit)} \u2014 last session was left unfinished`
       };
     }
     if (missedLast) {
@@ -4701,7 +4737,7 @@ var TrainEngine = (() => {
         reps: minReps,
         basis: "miss",
         estimated: false,
-        reason: `holding at ${describeWeight(held, unit)} \u2014 missed the last set`
+        reason: `holding at ${describeMeasure("load", held, unit)} \u2014 missed the last set`
       };
     }
     const lowest = ranged.length ? Math.min(...ranged.map(setReps)) : Math.min(...sets.map(setReps));
@@ -4711,7 +4747,7 @@ var TrainEngine = (() => {
         reps: minReps,
         basis: "miss",
         estimated: false,
-        reason: `holding at ${describeWeight(held, unit)} \u2014 short of ${minReps} reps last time`
+        reason: `holding at ${describeMeasure("load", held, unit)} \u2014 short of ${minReps} reps last time`
       };
     }
     const shape = `${ranged.length || sets.length}\xD7${lowest}`;
@@ -4722,7 +4758,7 @@ var TrainEngine = (() => {
         reps: minReps,
         basis: "amrap",
         estimated: false,
-        reason: `holding at ${describeWeight(held, unit)} \u2014 ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`
+        reason: `holding at ${describeMeasure("load", held, unit)} \u2014 ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`
       };
     }
     if (lowest < maxReps) {
@@ -4751,14 +4787,14 @@ var TrainEngine = (() => {
         reps: minReps,
         basis: "clean",
         estimated: false,
-        reason: `holding at ${describeWeight(held, unit)} \u2014 clean ${shape} but grinding at RPE ${tidy3(rpe)}`
+        reason: `holding at ${describeMeasure("load", held, unit)} \u2014 clean ${shape} but grinding at RPE ${tidy3(rpe)}`
       };
     }
     const base = amrap && amrap.verdict === "under_loaded" ? amrap.multiplier : rpe != null && rpe <= EASY_RPE ? 2 : 1;
     const damp = exercise.damping;
     const multiplier = damp ? Math.min(base, Math.max(1, damp.maxMultiplier)) : base;
     if (assisted) {
-      const eased = Math.max(0, snapWeight(Math.max(0, held - step * multiplier), exercise, held));
+      const eased = Math.max(0, snap("assistance", Math.max(0, held - step * multiplier), exercise, held));
       const removed = tidy3(held - eased);
       return {
         weight: eased,
@@ -4768,7 +4804,7 @@ var TrainEngine = (() => {
         reason: eased === 0 ? `unassisted \u2014 clean ${shape} with only ${held} ${unit} of help last time` : `\u2212${removed} ${unit} assistance \u2014 clean ${shape} last time`
       };
     }
-    const next = snapWeight(held + step * multiplier, exercise, held);
+    const next = snap("load", held + step * multiplier, exercise, held);
     const delta = tidy3(next - held);
     if (multiplier > 1) {
       return {

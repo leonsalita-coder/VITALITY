@@ -16,6 +16,9 @@ import { convertWeight, type WeightUnit } from './units'
 
 export type DistanceUnit = 'm' | 'km' | 'mi' | 'yd'
 
+/** Every unit a measure can be in. Reps have a word, not a unit. */
+export type MeasureUnit = WeightUnit | DistanceUnit | 's' | 'reps'
+
 export type MeasureName = 'load' | 'assistance' | 'reps' | 'duration' | 'distance'
 
 /**

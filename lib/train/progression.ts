@@ -28,6 +28,7 @@ import {
 } from './sets'
 import { deloadPlan, DELOAD_HOLD_SESSIONS as DELOAD_HOLD, type DeloadRecord } from './deload'
 import { countsForProgression } from './session'
+import type { DistanceUnit, MeasureName, MeasureUnit } from './measures'
 import { snapToLoadable, DEFAULT_BAR_LB, type PlateConfig } from './plates'
 import type { TrainingAge } from './onboarding'
 import { amrapSignal } from './amrap'
@@ -89,6 +90,8 @@ export interface ProgressionExercise {
   incrementSeconds?: number
   /** Metres added to a distance movement after a clean session. */
   incrementMetres?: number
+  /** The unit its distance is planned in. Absent means metres. */
+  distanceUnit?: DistanceUnit
   /**
    * The bar and plates actually available. When present, a barbell
    * suggestion snaps to a total that can be built rather than to an
@@ -142,6 +145,9 @@ export interface Suggestion {
 /** Default steps for the kinds that are not measured in pounds. */
 const DEFAULT_SECONDS_STEP = 5
 const DEFAULT_METRES_STEP = 10
+
+/** The steps people actually plan a distance in. Nobody runs to 5.037 km. */
+const DISTANCE_GRID: Record<DistanceUnit, number> = { m: 5, yd: 5, km: 0.1, mi: 0.1 }
 
 /**
  * Days away before a lift is treated as needing a ramp back rather than a
@@ -223,7 +229,7 @@ function tidy(n: number): number {
 }
 
 /**
- * Snap to a weight that can actually be loaded — never 187 lb on a bar.
+ * Snap a load to a weight that can actually be loaded — never 187 lb on a bar.
  *
  * The step comes from `reference`, the weight the lift is normally worked
  * at, not from the result. A 135 lb barbell lift still moves in 5 lb jumps
@@ -238,6 +244,40 @@ function snapWeight(weight: number, exercise: ProgressionExercise, reference: nu
   }
   const step = stepFor(reference, exercise)
   return tidy(Math.round(weight / step) * step)
+}
+
+/**
+ * The nearest value somebody could actually do, for any measure.
+ *
+ * Each measure is discrete in its own way: a load by the plates in the
+ * room, reps because there is no half of one, time by the second, and
+ * distance by the steps people plan it in. A distance is in the exercise's
+ * own `distanceUnit`.
+ *
+ * `reference` matters to load alone; see snapWeight.
+ */
+export function snap(
+  measure: MeasureName,
+  value: number,
+  exercise: ProgressionExercise,
+  reference: number = value,
+): number {
+  if (!(value > 0)) return 0
+  switch (measure) {
+    case 'load':
+    case 'assistance':
+      return snapWeight(value, exercise, reference)
+    case 'reps':
+    case 'duration':
+      return Math.round(value)
+    case 'distance': {
+      const unit = exercise.distanceUnit || 'm'
+      /* A deliberately finer increment is honoured, not rounded away. */
+      const own = unit === 'm' && exercise.incrementMetres ? exercise.incrementMetres : Infinity
+      const grid = Math.min(DISTANCE_GRID[unit], own)
+      return tidy(Math.round(value / grid) * grid)
+    }
+  }
 }
 
 function localMidnight(dateStr: string): number {
@@ -264,9 +304,30 @@ function layoffFactor(days: number): number {
   return 0.95
 }
 
-/** A weight as it appears in a sentence: "135 lb"/"60 kg", or "bodyweight" at zero. */
-function describeWeight(weight: number, unit: WeightUnit = 'lb'): string {
-  return weight > 0 ? `${tidy(weight)} ${unit}` : 'bodyweight'
+/**
+ * A measure as it appears in a sentence: "135 lb", "8 reps", "60s", "40m".
+ *
+ * No load is "bodyweight", which is a real answer. Past ten minutes a
+ * duration is a clock time, because nobody reads 1500s as 25:00.
+ */
+export function describeMeasure(measure: MeasureName, value: number, unit?: MeasureUnit): string {
+  switch (measure) {
+    case 'load':
+    case 'assistance':
+      return value > 0 ? `${tidy(value)} ${unit || 'lb'}` : 'bodyweight'
+    case 'reps':
+      return `${value} reps`
+    case 'duration': {
+      if (value < 600) return `${tidy(value)}s`
+      const whole = Math.round(value)
+      const h = Math.floor(whole / 3600)
+      const two = (n: number) => String(n).padStart(2, '0')
+      const mins = Math.floor((whole % 3600) / 60)
+      return h ? `${h}:${two(mins)}:${two(whole % 60)}` : `${mins}:${two(whole % 60)}`
+    }
+    case 'distance':
+      return !unit || unit === 'm' ? `${tidy(value)}m` : `${tidy(value)} ${unit}`
+  }
 }
 
 function realSessions(history: HistoryEntry[]): HistoryEntry[] {
@@ -314,14 +375,14 @@ function findLayoff(sessions: HistoryEntry[], now: number): LayoffState | null {
  * returning lifter misses on their second session and stops coming.
  */
 function rampWeights(prior: number, days: number, exercise: ProgressionExercise): number[] {
-  /* No zero guard. snapWeight already refuses a non-positive weight and
+  /* No zero guard. snap already refuses a non-positive weight and
      returns 0, so a bodyweight lift produces [0, 0, 0, 0], which the
      dedupe and the collapse below reduce to exactly the [0] this used to
      return early. Masked by a guard that fires first; the one kept is the
      one that also stops snapToLoadable rounding a push-up up to an empty
      bar. */
-  const dropped = snapWeight(prior * layoffFactor(days), exercise, prior)
-  const mid = snapWeight(dropped + (prior - dropped) / 2, exercise, prior)
+  const dropped = snap('load', prior * layoffFactor(days), exercise, prior)
+  const mid = snap('load', dropped + (prior - dropped) / 2, exercise, prior)
   const target = tidy(prior)
 
   const plan: number[] = []
@@ -367,14 +428,14 @@ function suggestLoad(
    */
   const plan = deloadPlan(exercise.deload || null, exercise.trainingAge)
   if (plan.weight != null && exercise.deload) {
-    const weight = snapWeight(plan.weight, exercise, plan.weight)
+    const weight = snap('load', plan.weight, exercise, plan.weight)
     if (exercise.deload.state === 'reapproach') {
       return {
         weight,
         reps: minReps,
         basis: 'deload',
         estimated: false,
-        reason: `back to ${describeWeight(weight, unit)} — easing out of the deload`,
+        reason: `back to ${describeMeasure('load', weight, unit)} — easing out of the deload`,
       }
     }
     if (exercise.deload.kind === 'volume') {
@@ -384,7 +445,7 @@ function suggestLoad(
         reps: minReps,
         basis: 'deload',
         estimated: false,
-        reason: `holding at ${describeWeight(weight, unit)} — ${cut}% fewer sets while recovery catches up`,
+        reason: `holding at ${describeMeasure('load', weight, unit)} — ${cut}% fewer sets while recovery catches up`,
       }
     }
     return {
@@ -394,7 +455,7 @@ function suggestLoad(
       estimated: false,
       /* `sessions` absent means the record does not say how far in it
          is, and a record that does not say is at the start. */
-      reason: `holding at ${describeWeight(weight, unit)} — deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD}`,
+      reason: `holding at ${describeMeasure('load', weight, unit)} — deload, ${(exercise.deload.sessions ?? 0) + 1} of ${DELOAD_HOLD}`,
     }
   }
 
@@ -409,12 +470,12 @@ function suggestLoad(
         reps: minReps,
         basis: 'new',
         estimated: false,
-        reason: `starting at ${describeWeight(weight, unit)} — first time logging this`,
+        reason: `starting at ${describeMeasure('load', weight, unit)} — first time logging this`,
       }
     }
     /**
      * Genuinely nothing: no carried-over weight, no prescribed weight
-     * either. Zero is overloaded in this engine — describeWeight(0, unit) means
+     * either. Zero is overloaded in this engine — a load of 0 means
      * "bodyweight", which is a true, correct answer for a bodyweight
      * movement and an incoherent one for anything loaded. The equipment
      * this movement is loaded with decides which honest first instruction
@@ -428,7 +489,7 @@ function suggestLoad(
         reps: minReps,
         basis: 'new',
         estimated: true,
-        reason: `starting at the empty bar (${describeWeight(bar, unit)}) — a standard first weight, not yet tuned to you`,
+        reason: `starting at the empty bar (${describeMeasure('load', bar, unit)}) — a standard first weight, not yet tuned to you`,
       }
     }
     /* Dumbbell, stack, or an unmapped/free equipment that still needs a
@@ -485,7 +546,7 @@ function suggestLoad(
           reps: minReps,
           basis: 'miss',
           estimated: false,
-          reason: `holding at ${describeWeight(held, unit)} — missed the last set`,
+          reason: `holding at ${describeMeasure('load', held, unit)} — missed the last set`,
         }
       }
       const weight = ramp[step]
@@ -495,7 +556,7 @@ function suggestLoad(
           reps: minReps,
           basis: 'layoff',
           estimated: false,
-          reason: `back to ${describeWeight(weight, unit)} — first session after ${layoff.days} days off`,
+          reason: `back to ${describeMeasure('load', weight, unit)} — first session after ${layoff.days} days off`,
         }
       }
       if (weight === ramp[step - 1]) {
@@ -504,7 +565,7 @@ function suggestLoad(
           reps: minReps,
           basis: 'layoff',
           estimated: false,
-          reason: `holding at ${describeWeight(weight, unit)} — second session back`,
+          reason: `holding at ${describeMeasure('load', weight, unit)} — second session back`,
         }
       }
       const delta = tidy(weight - ramp[step - 1])
@@ -513,7 +574,7 @@ function suggestLoad(
         reps: minReps,
         basis: 'layoff',
         estimated: false,
-        reason: `+${delta} ${unit} — easing back to your ${describeWeight(layoff.priorWeight, unit)} working weight`,
+        reason: `+${delta} ${unit} — easing back to your ${describeMeasure('load', layoff.priorWeight, unit)} working weight`,
       }
     }
   }
@@ -524,7 +585,7 @@ function suggestLoad(
       reps: minReps,
       basis: 'miss',
       estimated: false,
-      reason: `holding at ${describeWeight(held, unit)} — nothing logged last time`,
+      reason: `holding at ${describeMeasure('load', held, unit)} — nothing logged last time`,
     }
   }
 
@@ -539,7 +600,7 @@ function suggestLoad(
       reps: minReps,
       basis: 'miss',
       estimated: false,
-      reason: `holding at ${describeWeight(held, unit)} — last session was left unfinished`,
+      reason: `holding at ${describeMeasure('load', held, unit)} — last session was left unfinished`,
     }
   }
 
@@ -549,7 +610,7 @@ function suggestLoad(
       reps: minReps,
       basis: 'miss',
       estimated: false,
-      reason: `holding at ${describeWeight(held, unit)} — missed the last set`,
+      reason: `holding at ${describeMeasure('load', held, unit)} — missed the last set`,
     }
   }
 
@@ -562,7 +623,7 @@ function suggestLoad(
       reps: minReps,
       basis: 'miss',
       estimated: false,
-      reason: `holding at ${describeWeight(held, unit)} — short of ${minReps} reps last time`,
+      reason: `holding at ${describeMeasure('load', held, unit)} — short of ${minReps} reps last time`,
     }
   }
 
@@ -581,7 +642,7 @@ function suggestLoad(
       reps: minReps,
       basis: 'amrap',
       estimated: false,
-      reason: `holding at ${describeWeight(held, unit)} — ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`,
+      reason: `holding at ${describeMeasure('load', held, unit)} — ${amrap.reps} reps to failure, under the ${amrap.target} you were chasing`,
     }
   }
 
@@ -616,7 +677,7 @@ function suggestLoad(
       reps: minReps,
       basis: 'clean',
       estimated: false,
-      reason: `holding at ${describeWeight(held, unit)} — clean ${shape} but grinding at RPE ${tidy(rpe)}`,
+      reason: `holding at ${describeMeasure('load', held, unit)} — clean ${shape} but grinding at RPE ${tidy(rpe)}`,
     }
   }
 
@@ -633,7 +694,7 @@ function suggestLoad(
   const multiplier = damp ? Math.min(base, Math.max(1, damp.maxMultiplier)) : base
   if (assisted) {
     // less assistance is the improvement; it can reach zero but not pass it
-    const eased = Math.max(0, snapWeight(Math.max(0, held - step * multiplier), exercise, held))
+    const eased = Math.max(0, snap('assistance', Math.max(0, held - step * multiplier), exercise, held))
     const removed = tidy(held - eased)
     return {
       weight: eased,
@@ -645,7 +706,7 @@ function suggestLoad(
         : `−${removed} ${unit} assistance — clean ${shape} last time`,
     }
   }
-  const next = snapWeight(held + step * multiplier, exercise, held)
+  const next = snap('load', held + step * multiplier, exercise, held)
   const delta = tidy(next - held)
 
   if (multiplier > 1) {
