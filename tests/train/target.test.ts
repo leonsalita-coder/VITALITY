@@ -245,3 +245,23 @@ describe('what a declaration is allowed to say', () => {
     expect(unitFor('load')).toBe('lb')
   })
 })
+
+describe('the edges of a fair comparison', () => {
+  const target = targetFor('time_distance', false, FIVE_K)
+
+  it('half a percent is still the same distance, and more is not', () => {
+    expect(comparable({ distance: 1000 }, { distance: 995 }, target)).toBe(true)
+    expect(comparable({ distance: 1000 }, { distance: 994 }, target)).toBe(false)
+  })
+
+  it('a distance nobody logged matches nothing', () => {
+    expect([comparable({}, { distance: 5000 }, target), comparable({ distance: 5000 }, {}, target), comparable({}, {}, target)])
+      .toEqual([false, false, false])
+  })
+
+  it('there is no best at something with nothing to improve', () => {
+    const game = session(1, 'time', secs(3600))
+    expect(bestEffort(game, targetFor('time'))?.value).toBe(3600)
+    expect(bestEffort(game, targetFor('time', false, { progressed: null }))).toBeNull()
+  })
+})

@@ -2065,9 +2065,8 @@ var TrainEngine = (() => {
   var FIXED_TOLERANCE = 5e-3;
   function comparable(a, b, target) {
     return target.fixed.every((measure) => {
-      const x = a[measure];
-      const y = b[measure];
-      if (x == null || y == null) return false;
+      const x = a[measure] ?? NaN;
+      const y = b[measure] ?? NaN;
       return Math.abs(x - y) <= Math.max(x, y) * FIXED_TOLERANCE;
     });
   }

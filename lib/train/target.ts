@@ -131,9 +131,9 @@ const FIXED_TOLERANCE = 0.005
 /** Whether two efforts held the same things constant, so one can beat the other. */
 export function comparable(a: FixedValues, b: FixedValues, target: ExerciseTarget): boolean {
   return target.fixed.every((measure) => {
-    const x = a[measure]
-    const y = b[measure]
-    if (x == null || y == null) return false
+    // a value that was never logged matches nothing, itself included
+    const x = a[measure] ?? NaN
+    const y = b[measure] ?? NaN
     return Math.abs(x - y) <= Math.max(x, y) * FIXED_TOLERANCE
   })
 }
